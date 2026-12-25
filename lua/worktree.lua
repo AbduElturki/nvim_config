@@ -1,5 +1,5 @@
--- One Rex tab per git worktree: Neovim on the left, a coding agent on the right.
--- Set vim.g.worktree_agent to use an agent other than Claude Code.
+-- Git worktrees with a coding agent in each. The Rex side, which creates them
+-- and opens their tabs, is in ~/.config/rex/tasks.lua.
 local rex = require("rex")
 
 local M = {}
@@ -11,6 +11,7 @@ local M = {}
 ---@field current boolean The one this Neovim is in
 ---@field changes integer Number of changed files
 ---@field window? string Rex tab that is open in it
+---@field hidden string[] Panes in it that are running outside any tab
 ---@field agent? string State of its agent, such as "working"
 
 ---@param args string[]
@@ -40,6 +41,7 @@ local function worktrees()
 				main = #items == 0,
 				current = false,
 				changes = 0,
+				hidden = {},
 			}
 		end
 	end
@@ -76,6 +78,9 @@ local function add_status(items)
 		local item = containing(items, pane.process.cwd)
 		if item then
 			item.window = item.window or pane.window
+			if not pane.window then
+				table.insert(item.hidden, pane.id)
+			end
 			item.agent = item.agent or rex.agent_state(pane.id)
 		end
 	end
@@ -110,53 +115,20 @@ local function pick(items, prompt, callback)
 	end)
 end
 
----@param path string
----@param label string
----@param task? string First prompt for the agent
-local function open_tab(path, label, task)
-	local out = rex.call({ "window", "new", label, "-c", path, "--json", "--", "nvim" })
-	if not out then
-		return
-	end
-	local editor = vim.json.decode(out).block_ids[1]
-	local cmd =
-		{ "split", "-b", editor, "--split=right", "--ratio=45", "--focus=false", "--label=agent", "-c", path, "--" }
-	vim.list_extend(cmd, vim.g.worktree_agent or { "claude" })
-	if task and task ~= "" then
-		cmd[#cmd + 1] = task
-	end
-	rex.call(cmd)
-end
-
----@param items worktree.Item[]
----@param branch string
-local function tab_label(items, branch)
-	return vim.fs.basename(items[1].path) .. ":" .. branch
-end
-
----Create a worktree for a branch and open it in a new tab.
+---Start an agent on a new task in its own worktree, in a background tab.
 function M.new()
 	local items = worktrees()
 	if not items then
 		return
 	end
-	vim.ui.input({ prompt = "Branch: " }, function(branch)
-		branch = vim.trim(branch or "")
-		if branch == "" then
+	vim.ui.input({ prompt = "Task for the agent: " }, function(task)
+		if not task or not task:find("%S") then
 			return
 		end
-		vim.ui.input({ prompt = "Task for the agent (optional): " }, function(task)
-			if not task then
-				return
-			end
-			local path = ("%s-worktrees/%s"):format(items[1].path, (branch:gsub("/", "-")))
-			local exists = vim.system({ "git", "show-ref", "--verify", "--quiet", "refs/heads/" .. branch }):wait().code
-				== 0
-			local args = exists and { "worktree", "add", path, branch } or { "worktree", "add", "-b", branch, path }
-			if git(args) then
-				open_tab(path, tab_label(items, branch), vim.trim(task))
-			end
-		end)
+		local out = rex.action("new_task", { project = items[1].path, task = task })
+		if out then
+			vim.notify("worktree: started " .. vim.json.decode(out).branch)
+		end
 	end)
 end
 
@@ -171,7 +143,7 @@ function M.switch()
 		if item.window then
 			rex.call({ "window", "focus", item.window })
 		else
-			open_tab(item.path, tab_label(items, item.branch))
+			rex.action("open_task", { path = item.path })
 		end
 	end)
 end
@@ -201,9 +173,34 @@ function M.remove()
 		if item.window then
 			rex.call({ "window", "close", item.window })
 		end
+		for _, pane in ipairs(item.hidden) do
+			rex.call({ "block", "close", pane })
+		end
 		require("session").forget(item.path)
 		vim.notify("worktree: removed, branch " .. item.branch .. " kept")
 	end)
+end
+
+---Diffview never lists untracked files when comparing with a commit, which would
+---hide files an agent has just created. Lift that restriction.
+local function show_untracked_files()
+	local ok, adapter = pcall(function()
+		return require("diffview.vcs.adapters.git").GitAdapter
+	end)
+	if not ok or type(adapter.show_untracked) ~= "function" then
+		vim.notify("worktree: new files may be missing from this review", vim.log.levels.WARN)
+		return
+	end
+	local original = adapter.show_untracked
+	adapter.show_untracked = function(self, opt)
+		local local_rev = require("diffview.vcs.rev").RevType.LOCAL
+		if opt and opt.revs and opt.revs.right.type == local_rev then
+			opt = vim.tbl_extend("force", {}, opt)
+			opt.revs = nil
+		end
+		return original(self, opt)
+	end
+	show_untracked_files = function() end
 end
 
 ---Show everything this worktree changed since it left the main checkout's
@@ -220,6 +217,7 @@ function M.review()
 	end
 	local base = git({ "merge-base", "HEAD", items[1].branch })
 	if base then
+		show_untracked_files()
 		vim.cmd("DiffviewOpen " .. base)
 	end
 end

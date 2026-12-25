@@ -118,7 +118,7 @@ function M.run(line)
 end
 
 ---Every terminal pane in this session that has a program running.
----@return { id: string, label: string, window: string, process: { name: string, cwd: string } }[]
+---@return { id: string, label: string, window?: string, process: { name: string, cwd: string } }[]
 function M.panes()
 	local out = rex({ "block", "ls", "-s", self_pane, "--json" })
 	local panes = {}
@@ -142,6 +142,13 @@ function M.agent_state(pane)
 end
 
 M.call = rex
+
+---Run a custom action from the Rex config. Returns its result as JSON.
+---@param name string
+---@param args table<string, string>
+function M.action(name, args)
+	return rex({ "do", name, "-s", self_pane, "--args", vim.json.encode(args), "--json" })
+end
 
 ---Call back with the pane to send to, asking when there is a choice.
 ---@param callback fun(pane: string, process: { name: string, argv0?: string, cwd: string })

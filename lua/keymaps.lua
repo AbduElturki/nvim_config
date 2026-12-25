@@ -126,7 +126,7 @@ if in_rex then
 	map("<leader>rf", lazy("rex", "send_reference"), "Send file reference to pane", { "n", "x" })
 	map("<leader>rt", lazy("rex", "reset_target"), "Choose another pane to send to")
 
-	map("<leader>wn", lazy("worktree", "new"), "New worktree with agent")
+	map("<leader>wn", lazy("worktree", "new"), "New task with agent")
 	map("<leader>ww", lazy("worktree", "switch"), "Switch worktree")
 	map("<leader>wr", lazy("worktree", "review"), "Review changes in this worktree")
 	map("<leader>wd", lazy("worktree", "remove"), "Remove worktree")

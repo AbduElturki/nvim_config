@@ -57,6 +57,11 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 		if not root or not vim.uv.fs_stat(root) then
 			return
 		end
+		-- Diff views can't be restored from a session
+		local diffview = package.loaded["diffview.lib"]
+		for _, view in ipairs(diffview and vim.list_slice(diffview.views) or {}) do
+			pcall(view.close, view)
+		end
 		local has_file = vim.iter(vim.api.nvim_list_bufs()):any(function(buf)
 			return vim.bo[buf].buflisted and vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) ~= ""
 		end)
