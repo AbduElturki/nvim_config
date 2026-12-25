@@ -1,4 +1,11 @@
-require("core.keymaps")
-require("core.vi_settings")
-require("core.plugins")
-require("core.plugin_config")
+vim.loader.enable()
+
+vim.g.mapleader = " "
+vim.g.maplocalleader = ","
+
+require("options")
+require("plugins")
+require("lsp")
+require("keymaps")
+require("autocmds")
+require("session")
