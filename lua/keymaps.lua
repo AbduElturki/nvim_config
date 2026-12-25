@@ -124,6 +124,8 @@ if in_rex then
 	map("<leader>rs", lazy("rex", "send"), "Send line or selection to pane", { "n", "x" })
 	map("<leader>rr", lazy("rex", "send", true), "Send line or selection and press Enter", { "n", "x" })
 	map("<leader>rf", lazy("rex", "send_reference"), "Send file reference to pane", { "n", "x" })
+	map("<leader>rc", lazy("review", "comment"), "Comment on line or selection", { "n", "x" })
+	map("<leader>ra", lazy("review", "submit"), "Send all comments to the agent")
 	map("<leader>rt", lazy("rex", "reset_target"), "Choose another pane to send to")
 
 	map("<leader>wn", lazy("worktree", "new"), "New task with agent")

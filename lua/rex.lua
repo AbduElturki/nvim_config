@@ -235,6 +235,44 @@ function M.send_reference()
 	end)
 end
 
+---Send a message to the coding agent in this tab, or to a pane you choose if
+---there isn't exactly one.
+---@param format fun(cwd: string): string Builds the message for the agent's directory
+---@param on_sent fun()
+function M.send_to_agent(format, on_sent)
+	local agents, own_window = {}, nil
+	local panes = M.panes()
+	for _, pane in ipairs(panes) do
+		own_window = pane.id == self_pane and pane.window or own_window
+	end
+	for _, pane in ipairs(panes) do
+		if pane.id ~= self_pane and pane.window == own_window then
+			if pane.label == "agent" or M.agent_state(pane.id) then
+				agents[#agents + 1] = pane
+			end
+		end
+	end
+
+	local function deliver(pane, process)
+		local state = M.agent_state(pane)
+		-- Enter could answer a permission prompt
+		if state == "blocked" then
+			vim.notify("rex: the agent is waiting for an answer, reply to it first", vim.log.levels.WARN)
+			return
+		end
+		-- Without a reported state it may be showing a dialog, so leave Enter to you
+		if send(pane, format(process.cwd), state ~= nil) then
+			on_sent()
+			vim.notify(state and "rex: sent to the agent" or "rex: pasted, press Enter in the agent's pane")
+		end
+	end
+	if #agents == 1 then
+		deliver(agents[1].id, agents[1].process)
+	else
+		with_target(deliver)
+	end
+end
+
 ---Forget the chosen pane and ask again on the next send.
 function M.reset_target()
 	target = nil
