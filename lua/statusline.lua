@@ -1,16 +1,16 @@
 local M = {}
 
 local modes = {
-	n = { "NORMAL", "Function" },
-	i = { "INSERT", "String" },
-	v = { "VISUAL", "Statement" },
-	V = { "V-LINE", "Statement" },
-	["\22"] = { "V-BLOCK", "Statement" },
-	s = { "SELECT", "Statement" },
-	S = { "S-LINE", "Statement" },
-	c = { "COMMAND", "Constant" },
-	R = { "REPLACE", "DiagnosticError" },
-	t = { "TERMINAL", "String" },
+	n = { "NORMAL", "ModeNormal" },
+	i = { "INSERT", "ModeInsert" },
+	v = { "VISUAL", "ModeVisual" },
+	V = { "V-LINE", "ModeVisual" },
+	["\22"] = { "V-BLOCK", "ModeVisual" },
+	s = { "SELECT", "ModeVisual" },
+	S = { "S-LINE", "ModeVisual" },
+	c = { "COMMAND", "ModeCommand" },
+	R = { "REPLACE", "ModeReplace" },
+	t = { "TERMINAL", "ModeTerminal" },
 }
 
 local function escape(s)
@@ -18,29 +18,35 @@ local function escape(s)
 end
 
 function M.render()
-	local win = vim.g.statusline_winid
-	local buf = vim.api.nvim_win_get_buf(win)
-	if win ~= vim.api.nvim_get_current_win() then
-		return " %f%m %= %l:%c "
-	end
-
+	local buf = vim.api.nvim_win_get_buf(vim.g.statusline_winid)
 	local mode = modes[vim.api.nvim_get_mode().mode:sub(1, 1)] or modes.n
 	local parts = { ("%%#%s# %s %%*"):format(mode[2], mode[1]) }
 
 	local git = vim.b[buf].gitsigns_status_dict
 	if git and git.head and git.head ~= "" then
-		parts[#parts + 1] = escape(git.head)
+		parts[#parts + 1] = ("%%#StatusLineBranch#%s%%*"):format(escape(git.head))
 		local changes = vim.b[buf].gitsigns_status
 		if changes and changes ~= "" then
-			parts[#parts + 1] = escape(changes)
+			parts[#parts + 1] = ("%%#StatusLineDim#%s%%*"):format(escape(changes))
 		end
 	end
 
-	parts[#parts + 1] = "%<%f%m%r"
+	-- Diffview's own buffers have long internal names
+	local name = vim.api.nvim_buf_get_name(buf)
+	if name:find("^diffview://.*/panels/") then
+		parts[#parts + 1] = "Changed files"
+	elseif name:find("^diffview://") then
+		parts[#parts + 1] = "%<%t (old version)"
+	else
+		parts[#parts + 1] = "%<%f%m%r"
+	end
 	parts[#parts + 1] = "%="
 	parts[#parts + 1] = escape(vim.ui.progress_status())
 	parts[#parts + 1] = vim.diagnostic.status(buf)
-	parts[#parts + 1] = "%y %p%% %l:%c "
+	if vim.bo[buf].filetype ~= "" then
+		parts[#parts + 1] = "%#StatusLineDim#" .. escape(vim.bo[buf].filetype) .. "%*"
+	end
+	parts[#parts + 1] = ("%%#%s# %%l:%%c %%p%%%% %%*"):format(mode[2])
 
 	return table.concat(
 		vim.tbl_filter(function(part)

@@ -29,6 +29,29 @@ vim.pack.add({
 	gh("igorlfs/nvim-dap-view"),
 }, { confirm = false })
 
+require("tokyonight").setup({
+	style = "night",
+	-- Fira Code has no italics, so the terminal would have to fake them
+	styles = { comments = { italic = false }, keywords = { italic = false } },
+	on_highlights = function(hl, c)
+		hl.WinSeparator = { fg = c.fg_gutter }
+		hl.DiffviewDiffDeleteDim = { fg = c.fg_gutter }
+		hl.ColorColumn = { bg = c.bg_highlight }
+		hl.StatusLine = { fg = c.fg_sidebar, bg = c.bg_statusline }
+		hl.StatusLineBranch = { fg = c.magenta, bg = c.bg_statusline }
+		hl.StatusLineDim = { fg = c.dark5, bg = c.bg_statusline }
+		for name, color in pairs({
+			Normal = c.blue,
+			Insert = c.green,
+			Visual = c.magenta,
+			Command = c.yellow,
+			Replace = c.red,
+			Terminal = c.teal,
+		}) do
+			hl["Mode" .. name] = { fg = c.black, bg = color, bold = true }
+		end
+	end,
+})
 vim.cmd.colorscheme("tokyonight")
 
 require("which-key").setup({
@@ -44,7 +67,7 @@ require("which-key").setup({
 	},
 })
 
-require("diffview").setup({ use_icons = false })
+require("diffview").setup({ use_icons = false, enhanced_diff_hl = true })
 
 require("gitsigns").setup({
 	current_line_blame = true,

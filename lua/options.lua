@@ -10,6 +10,9 @@ o.scrolloff = 8
 o.wrap = false
 o.winborder = "rounded"
 o.showmode = false
+o.laststatus = 3 -- one status line for all splits
+o.pumborder = "rounded"
+o.fillchars = "eob: ,diff:╱,fold: ,foldopen:▾,foldclose:▸"
 o.list = true
 vim.opt.listchars = { tab = "  ", leadmultispace = "│ ", trail = "·", nbsp = "␣" }
 o.statusline = "%!v:lua.require'statusline'.render()"
@@ -47,10 +50,10 @@ vim.diagnostic.config({
 	virtual_lines = { current_line = true },
 	signs = {
 		text = {
-			[vim.diagnostic.severity.ERROR] = "E",
-			[vim.diagnostic.severity.WARN] = "W",
-			[vim.diagnostic.severity.INFO] = "I",
-			[vim.diagnostic.severity.HINT] = "H",
+			[vim.diagnostic.severity.ERROR] = "●",
+			[vim.diagnostic.severity.WARN] = "▲",
+			[vim.diagnostic.severity.INFO] = "■",
+			[vim.diagnostic.severity.HINT] = "◆",
 		},
 	},
 })
