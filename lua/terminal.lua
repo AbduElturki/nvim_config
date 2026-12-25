@@ -4,7 +4,7 @@ local M = {}
 ---@type table<string, { buf: integer, win: integer?, job: integer }>
 local terms = {}
 
-local function open_float(buf)
+local function open_float(buf, hint)
 	local width = math.floor(vim.o.columns * 0.85)
 	local height = math.floor(vim.o.lines * 0.8)
 	return vim.api.nvim_open_win(buf, true, {
@@ -14,6 +14,8 @@ local function open_float(buf)
 		col = math.floor((vim.o.columns - width) / 2),
 		row = math.floor((vim.o.lines - height) / 2) - 1,
 		style = "minimal",
+		footer = " " .. (hint or "Esc then q hides this, i types again") .. " ",
+		footer_pos = "center",
 	})
 end
 
@@ -26,6 +28,7 @@ end
 ---@field cwd? string
 ---@field tui? boolean Leave <Esc> to the program instead of leaving terminal mode
 ---@field on_exit? fun()
+---@field hint? string Keys to show below the terminal
 
 ---Show the terminal, starting it if needed.
 ---@param key string
@@ -37,7 +40,7 @@ function M.open(key, opts)
 		if visible(term) then
 			vim.api.nvim_set_current_win(term.win)
 		else
-			term.win = open_float(term.buf)
+			term.win = open_float(term.buf, opts.hint)
 		end
 		vim.cmd.startinsert()
 		return term
@@ -45,7 +48,7 @@ function M.open(key, opts)
 
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.bo[buf].bufhidden = "hide"
-	term = { buf = buf, win = open_float(buf) }
+	term = { buf = buf, win = open_float(buf, opts.hint) }
 	terms[key] = term
 	term.job = vim.fn.jobstart(opts.cmd or { vim.o.shell }, {
 		term = true,
@@ -95,6 +98,7 @@ function M.yazi(path)
 	M.open("yazi", {
 		cmd = { "yazi", "--chooser-file", chosen, path },
 		tui = true,
+		hint = "Enter open · q cancel · ~ help",
 		on_exit = function()
 			if vim.fn.filereadable(chosen) == 1 then
 				for _, file in ipairs(vim.fn.readfile(chosen)) do

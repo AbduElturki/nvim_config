@@ -177,6 +177,7 @@ function M.remove()
 			rex.call({ "block", "close", pane })
 		end
 		require("session").forget(item.path)
+		require("pr").forget(item.path)
 		vim.notify("worktree: removed, branch " .. item.branch .. " kept")
 	end)
 end
@@ -203,22 +204,46 @@ local function show_untracked_files()
 	show_untracked_files = function() end
 end
 
----Show everything this worktree changed since it left the main checkout's
----branch, including uncommitted work.
+---The branch that a pull request from this worktree would go to.
+---@param items worktree.Item[]
+---@param here worktree.Item
+---@return string?
+local function target_branch(items, here)
+	-- Tasks branch off from whatever the main checkout is on
+	if not here.main and items[1].branch ~= "(detached)" then
+		return items[1].branch
+	end
+	local function exists(ref)
+		return vim.system({ "git", "rev-parse", "--verify", "--quiet", ref }):wait().code == 0
+	end
+	local head = vim.system({ "git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD" }, { text = true }):wait()
+	if head.code == 0 then
+		return vim.trim(head.stdout)
+	end
+	for _, name in ipairs({ "main", "master" }) do
+		if exists("refs/heads/" .. name) then
+			return name
+		end
+	end
+end
+
+---Review everything on this branch, including uncommitted work, as a pull
+---request would show it. On the target branch itself, review uncommitted work.
 function M.review()
 	local items = worktrees()
 	if not items then
 		return
 	end
 	local here = containing(items, assert(vim.uv.fs_realpath(vim.fn.getcwd())))
-	if not here or here.main then
-		vim.cmd("DiffviewOpen")
+	local target = here and target_branch(items, here)
+	show_untracked_files()
+	if not here or not target or target:gsub("^origin/", "") == here.branch then
+		require("pr").open()
 		return
 	end
-	local base = git({ "merge-base", "HEAD", items[1].branch })
+	local base = git({ "merge-base", "HEAD", target })
 	if base then
-		show_untracked_files()
-		vim.cmd("DiffviewOpen " .. base)
+		require("pr").open(base)
 	end
 end
 

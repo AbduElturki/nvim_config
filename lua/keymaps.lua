@@ -67,7 +67,11 @@ map("<C-n>", function()
 end, "Yazi in working directory")
 
 -- Git
-map("<leader>gg", lazy("terminal", "toggle", "lazygit", { cmd = { "lazygit" }, tui = true }), "Lazygit")
+map(
+	"<leader>gg",
+	lazy("terminal", "toggle", "lazygit", { cmd = { "lazygit" }, tui = true, hint = "q quit · ? keys" }),
+	"Lazygit"
+)
 map("<leader>gs", lazy("fzf-lua", "git_status"), "Git status")
 map("<leader>gc", lazy("fzf-lua", "git_commits"), "Git commits")
 map("<leader>gd", "<Cmd>DiffviewOpen<CR>", "Diff view")
@@ -126,6 +130,10 @@ if in_rex then
 	map("<leader>rf", lazy("rex", "send_reference"), "Send file reference to pane", { "n", "x" })
 	map("<leader>rc", lazy("review", "comment"), "Comment on line or selection", { "n", "x" })
 	map("<leader>ra", lazy("review", "submit"), "Send all comments to the agent")
+	map("<leader>rl", lazy("review", "list"), "List comments")
+	map("]r", lazy("review", "go", 1), "Next comment")
+	map("[r", lazy("review", "go", -1), "Previous comment")
+	map("<leader>rv", lazy("pr", "toggle_viewed"), "Mark file as viewed")
 	map("<leader>rt", lazy("rex", "reset_target"), "Choose another pane to send to")
 
 	map("<leader>wn", lazy("worktree", "new"), "New task with agent")

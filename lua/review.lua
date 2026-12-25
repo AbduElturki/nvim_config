@@ -9,7 +9,9 @@ local ns = vim.api.nvim_create_namespace("user.review")
 ---@class review.Comment
 ---@field buf integer
 ---@field mark integer Extmark that follows the code while it is edited
+---@field name string Buffer name, to find the code again when it is reopened
 ---@field path string
+---@field entry? string Path of the file in the review
 ---@field old boolean Refers to the version before the change
 ---@field first integer
 ---@field last integer
@@ -22,16 +24,18 @@ local comments = {} ---@type review.Comment[]
 ---@param buf integer
 ---@return string? path
 ---@return boolean old
+---@return string? entry
 local function file_of(buf)
 	local name = vim.api.nvim_buf_get_name(buf)
-	if vim.bo[buf].buftype == "" and vim.uv.fs_stat(name) then
-		return vim.uv.fs_realpath(name), false
-	end
-	local lib = name:find("^diffview://") and package.loaded["diffview.lib"]
+	local lib = package.loaded["diffview.lib"]
 	local view = lib and lib.get_current_view()
 	local entry = view and view.cur_entry
+	if vim.bo[buf].buftype == "" and vim.uv.fs_stat(name) then
+		return vim.uv.fs_realpath(name), false, entry and entry.path
+	end
+	entry = name:find("^diffview://") and entry
 	if entry and not name:find("diffview:///panels/", 1, true) then
-		return vim.fs.joinpath(view.adapter.ctx.toplevel, entry.oldpath or entry.path), true
+		return vim.fs.joinpath(view.adapter.ctx.toplevel, entry.oldpath or entry.path), true, entry.path
 	end
 	return nil, false
 end
@@ -87,7 +91,7 @@ end
 ---comment this edits it, and clearing the text deletes it.
 function M.comment()
 	local buf = vim.api.nvim_get_current_buf()
-	local path, old = file_of(buf)
+	local path, old, entry = file_of(buf)
 	if not path then
 		vim.notify("review: this buffer has no file", vim.log.levels.WARN)
 		return
@@ -116,7 +120,9 @@ function M.comment()
 		else
 			comment = {
 				buf = buf,
+				name = vim.api.nvim_buf_get_name(buf),
 				path = path,
+				entry = entry,
 				old = old,
 				first = first,
 				last = last,
@@ -126,8 +132,147 @@ function M.comment()
 			comments[#comments + 1] = comment
 		end
 		draw(comment)
+		vim.cmd.redrawtabline()
 	end)
 end
+
+---@return integer
+function M.count()
+	return #comments
+end
+
+local function sort()
+	vim.tbl_map(refresh, comments)
+	table.sort(comments, function(a, b)
+		if a.path ~= b.path then
+			return a.path < b.path
+		elseif a.first ~= b.first then
+			return a.first < b.first
+		end
+		return a.old and not b.old
+	end)
+end
+
+---Put the cursor on a comment, opening its file.
+---@param comment review.Comment
+local function jump(comment)
+	local function place()
+		for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+			if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win)) == comment.name then
+				vim.api.nvim_set_current_win(win)
+				local count = vim.api.nvim_buf_line_count(0)
+				vim.api.nvim_win_set_cursor(win, { math.min(comment.first, count), 0 })
+				vim.cmd("normal! zv")
+				return true
+			end
+		end
+	end
+	if place() then
+		return
+	end
+	local lib = package.loaded["diffview.lib"]
+	local view = lib and lib.get_current_view()
+	if view and view.set_file_by_path and comment.entry then
+		-- Diffview opens files in the background
+		view:set_file_by_path(comment.entry, true, true)
+		local tries = 0
+		local function retry()
+			tries = tries + 1
+			if not place() and tries < 40 then
+				vim.defer_fn(retry, 50)
+			end
+		end
+		vim.defer_fn(retry, 50)
+	elseif comment.old then
+		vim.notify("review: open the review to see the old version", vim.log.levels.WARN)
+	else
+		vim.cmd.edit(vim.fn.fnameescape(comment.path))
+		place()
+	end
+end
+
+---Go to the next or previous comment.
+---@param step 1|-1
+function M.go(step)
+	if #comments == 0 then
+		vim.notify("review: no comments yet")
+		return
+	end
+	sort()
+	local name, line = vim.api.nvim_buf_get_name(0), vim.fn.line(".")
+	local path, old = file_of(0)
+	path = path or name
+	local target
+	for i = step == 1 and 1 or #comments, step == 1 and #comments or 1, step do
+		local comment = comments[i]
+		local here = { path, line, old and 0 or 1 }
+		local there = { comment.path, comment.first, comment.old and 0 or 1 }
+		local order = 0
+		for k = 1, 3 do
+			if order == 0 and here[k] ~= there[k] then
+				order = there[k] > here[k] and 1 or -1
+			end
+		end
+		if order == step then
+			target = comment
+			break
+		end
+	end
+	jump(target or comments[step == 1 and 1 or #comments])
+end
+
+---Pick a comment to go to.
+function M.list()
+	if #comments == 0 then
+		vim.notify("review: no comments yet")
+		return
+	end
+	sort()
+	vim.ui.select(comments, {
+		prompt = "Comments",
+		format_item = function(comment)
+			local where = vim.fn.fnamemodify(comment.path, ":t") .. ":" .. comment.first
+			return ("%s%s  %s"):format(where, comment.old and " (old)" or "", comment.text)
+		end,
+	}, function(comment)
+		if comment then
+			jump(comment)
+		end
+	end)
+end
+
+---Find a comment's code again after the file was changed by something else.
+---@param comment review.Comment
+local function relocate(comment)
+	local lines = vim.api.nvim_buf_get_lines(comment.buf, 0, -1, false)
+	local size, best = #comment.code, nil
+	for first = 1, #lines - size + 1 do
+		if vim.deep_equal(vim.list_slice(lines, first, first + size - 1), comment.code) then
+			if not best or math.abs(first - comment.first) < math.abs(best - comment.first) then
+				best = first
+			end
+		end
+	end
+	comment.first = math.min(best or comment.first, #lines)
+	comment.last = math.min(comment.first + size - 1, #lines)
+end
+
+vim.api.nvim_create_autocmd({ "BufReadPost", "BufWinEnter" }, {
+	group = vim.api.nvim_create_augroup("user.review", {}),
+	desc = "Show comments again when their file is reopened or reloaded",
+	callback = function(ev)
+		local name = vim.api.nvim_buf_get_name(ev.buf)
+		for _, comment in ipairs(comments) do
+			if comment.name == name and (comment.buf ~= ev.buf or ev.event == "BufReadPost") then
+				if comment.buf ~= ev.buf then
+					comment.buf, comment.mark = ev.buf, nil
+				end
+				relocate(comment)
+				draw(comment)
+			end
+		end
+	end,
+})
 
 ---@param dir string Directory that paths are shown relative to
 ---@return string
@@ -153,17 +298,12 @@ function M.submit()
 		vim.notify("review: no comments yet")
 		return
 	end
-	vim.tbl_map(refresh, comments)
-	table.sort(comments, function(a, b)
-		if a.path ~= b.path then
-			return a.path < b.path
-		end
-		return a.first < b.first
-	end)
+	sort()
 	rex.send_to_agent(format, function()
 		for i = #comments, 1, -1 do
 			delete(i)
 		end
+		vim.cmd.redrawtabline()
 	end)
 end
 
