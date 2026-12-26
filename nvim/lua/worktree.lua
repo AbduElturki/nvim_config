@@ -29,7 +29,7 @@ end
 ---@param ... string
 ---@return string? output nil after reporting an error
 local function task(...)
-	local out = vim.system({ vim.fn.stdpath("config") .. "/rex/task", ... }, { text = true }):wait()
+	local out = vim.system({ vim.fs.dirname(vim.fn.stdpath("config")) .. "/rex/task", ... }, { text = true }):wait()
 	if out.code == 0 then
 		return vim.trim(out.stdout)
 	end

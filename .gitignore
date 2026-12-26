@@ -1,2 +1,14 @@
-plugin/*
-lazy-lock.json
+# ~/.config also holds logins and settings of other apps, so ignore everything
+# except what is listed here
+/*
+!/.gitignore
+!/README.md
+!/nvim/
+!/rex/
+!/zsh/
+
+/nvim/plugin/*
+/nvim/lazy-lock.json
+/rex/folders
+/rex/setup/
+.DS_Store

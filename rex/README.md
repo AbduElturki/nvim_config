@@ -1,14 +1,9 @@
 # Rex config
 
 Agent tasks for the [Rex](https://www.superlogical.com/rex/docs) terminal, used
-together with `lua/rex.lua`, `lua/worktree.lua` and `lua/pr.lua`.
+together with `rex.lua`, `worktree.lua` and `pr.lua` in `../nvim/lua`.
 
-Link both files into place, then run `rex config reload`:
-
-```sh
-mkdir -p ~/.config/rex
-ln -s ~/.config/nvim/rex/init.lua ~/.config/nvim/rex/tasks.lua ~/.config/rex/
-```
+Run `rex config reload` after a change.
 
 | Key | Action |
 | --- | --- |

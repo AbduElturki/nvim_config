@@ -12,7 +12,7 @@
 local agent = { "claude" }
 local agent_continue = { "claude", "--continue" }
 local projects_dir = os.getenv("TASK_PROJECTS") or os.getenv("HOME") .. "/Workspace"
-local task_script = os.getenv("HOME") .. "/.config/nvim/rex/task"
+local task_script = os.getenv("HOME") .. "/.config/rex/task"
 local editor_share = 0.62 -- height of Neovim in a tab
 
 local terminal = "com.superlogical.terminal"

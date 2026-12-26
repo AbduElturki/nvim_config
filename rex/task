@@ -1,5 +1,5 @@
 #!/bin/sh
-# Git worktrees for tasks, used by tasks.lua and ../lua/worktree.lua. Works in
+# Git worktrees for tasks, used by tasks.lua and ../nvim/lua/worktree.lua. Works in
 # any folder; without git there is just the folder itself.
 #
 #   task new [DIR] NAME      Create a worktree and branch. Prints PATH, BRANCH
