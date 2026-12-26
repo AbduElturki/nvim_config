@@ -1,6 +1,6 @@
 -- Umbreon: a black body with glowing yellow rings. Yellow is the one strong
 -- color, the rest of the code is calm. Used as the palette of tokyonight. The
--- Rex side is in ../rex: umbreon, paint.zsh, appearance.sh and tasks.lua.
+-- Rex side is in ../rex: umbreon and appearance.sh.
 local M = {}
 
 M.ring = "#ffd94a"
