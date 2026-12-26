@@ -85,9 +85,25 @@ local function send(pane, text, enter)
 	return not enter or rex({ "send-key", "-b", pane, "enter" }) ~= nil
 end
 
----Run a command line in a pane below the editor, reusing it between runs.
+---The shell pane that a task's tab comes with.
+local function idle_shell()
+	local panes, window = M.panes(), nil
+	for _, pane in ipairs(panes) do
+		window = pane.id == self_pane and pane.window or window
+	end
+	for _, pane in ipairs(panes) do
+		if pane.window == window and pane.label == "shell" and shells[pane.process.name] then
+			return pane.id
+		end
+	end
+end
+
+---Run a command line in the tab's shell, or in a new pane below the editor.
 ---@param line string
 function M.run(line)
+	if not (run_pane and foreground(run_pane)) then
+		run_pane = idle_shell()
+	end
 	local cwd = vim.fn.getcwd()
 	local process = run_pane and foreground(run_pane)
 	if process and not shells[process.name] then
@@ -117,26 +133,67 @@ function M.run(line)
 	send(assert(run_pane), line, true)
 end
 
----Every terminal pane in this session that has a program running.
----@return { id: string, label: string, window?: string, process: { name: string, cwd: string } }[]
-function M.panes()
-	local out = rex({ "block", "ls", "-s", self_pane, "--json" })
-	local panes = {}
-	for _, block in ipairs(out and vim.json.decode(out).blocks or {}) do
-		local process = foreground(block.block_id)
-		if process and process.cwd then
+---@class rex.Pane
+---@field id string
+---@field label string
+---@field window? string Nil when hidden
+---@field session { session_id: string, label: string }? Only when all sessions were asked for
+---@field process { name: string, argv0?: string, cwd: string }
+
+---Run several rex commands at once. Returns the JSON each printed, or false.
+---@param commands string[][]
+local function query(commands)
+	local running = vim.tbl_map(function(args)
+		return vim.system(vim.list_extend({ "rex" }, args), { text = true })
+	end, commands)
+	return vim.tbl_map(function(process)
+		local out = process:wait(5000)
+		return out.code == 0 and vim.json.decode(out.stdout, { luanil = { object = true } })
+	end, running)
+end
+
+---Every terminal pane that has a program running, in this session or in all.
+---@param all? boolean
+---@return rex.Pane[]
+function M.panes(all)
+	local sessions = { false }
+	if all then
+		local out = rex({ "ls", "--json" })
+		sessions = out and vim.json.decode(out).sessions or {}
+	end
+	local panes, calls = {}, {}
+	local lists = query(vim.tbl_map(function(session)
+		return { "block", "ls", "-s", session and session.session_id or self_pane, "--json" }
+	end, sessions))
+	for i, session in ipairs(sessions) do
+		for _, block in ipairs(lists[i] and lists[i].blocks or {}) do
 			panes[#panes + 1] =
-				{ id = block.block_id, label = block.label, window = block.window_id, process = process }
+				{ id = block.block_id, label = block.label, window = block.window_id, session = session or nil }
+			calls[#calls + 1] =
+				{ "block", "call", "-s", session and session.session_id or self_pane, "-b", block.block_id, "process" }
 		end
 	end
-	return panes
+	for i, result in ipairs(query(calls)) do
+		panes[i].process = result and result.foreground
+	end
+	return vim.tbl_filter(function(pane)
+		return pane.process and pane.process.cwd
+	end, panes)
+end
+
+---The session this Neovim is in.
+---@return string?
+function M.session_id()
+	local out = rex({ "whoami", "--json" })
+	return out and vim.json.decode(out).session_id
 end
 
 ---What a pane's agent reports about itself, such as "working".
 ---@param pane string
+---@param session? string Needed when it isn't this one
 ---@return string?
-function M.agent_state(pane)
-	local out = rex({ "block", "call", "-b", pane, "program_status" }, { quiet = true })
+function M.agent_state(pane, session)
+	local out = rex({ "block", "call", "-s", session or self_pane, "-b", pane, "program_status" }, { quiet = true })
 	local record = out and (vim.json.decode(out).records or {})[1]
 	return record and record.state
 end

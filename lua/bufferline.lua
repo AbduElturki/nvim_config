@@ -6,12 +6,13 @@ local bar = "%!v:lua.require'bufferline'.render()"
 
 ---Whether a window shows a file and gets a bar. Diffs don't, as both sides have
 ---to line up.
-local function is_editor(win)
+function M.is_editor(win)
 	local buf = vim.api.nvim_win_get_buf(win)
 	return vim.api.nvim_win_get_config(win).relative == ""
 		and vim.bo[buf].buftype == ""
 		and vim.bo[buf].buflisted
 		and not vim.wo[win].diff
+		and not vim.t[vim.api.nvim_win_get_tabpage(win)].review
 		and not vim.api.nvim_buf_get_name(buf):find("^%a+://")
 end
 
@@ -42,8 +43,8 @@ end
 ---Give files that are in no bar to a window, so that none are open unseen.
 local function adopt(bufs)
 	local win = vim.api.nvim_get_current_win()
-	if not is_editor(win) then
-		win = vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(is_editor)
+	if not M.is_editor(win) then
+		win = vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(M.is_editor)
 	end
 	if win then
 		add(
@@ -60,7 +61,7 @@ end
 
 local function update()
 	local win = vim.api.nvim_get_current_win()
-	if is_editor(win) then
+	if M.is_editor(win) then
 		add(win, { vim.api.nvim_win_get_buf(win) })
 		vim.wo[win][0].winbar = bar
 	end
@@ -103,7 +104,7 @@ function M.close(buf, win)
 			end
 		end
 		vim.w[win].files = list
-	elseif #vim.tbl_filter(is_editor, vim.api.nvim_tabpage_list_wins(0)) > 1 then
+	elseif #vim.tbl_filter(M.is_editor, vim.api.nvim_tabpage_list_wins(0)) > 1 then
 		vim.api.nvim_win_close(win, false)
 	elseif keep then
 		return
@@ -168,6 +169,8 @@ function M.render()
 			name = vim.fs.basename(vim.fs.dirname(path)) .. "/" .. tail
 		end
 		local hl = buf ~= current and "TabInactive" or focused and "TabActive" or "TabVisible"
+		local errors = vim.diagnostic.count(buf)[vim.diagnostic.severity.ERROR]
+		local name_hl = errors and icon_group("DiagnosticError", hl) or hl
 		local mark = vim.bo[buf].modified and "●" or "×"
 		at = buf == current and i or at
 		tabs[i] = {
@@ -177,7 +180,7 @@ function M.render()
 				hl,
 				icon_group(icon_hl, hl),
 				icon,
-				hl,
+				name_hl,
 				escape(name),
 				buf,
 				mark
@@ -234,6 +237,13 @@ vim.api.nvim_create_autocmd({ "VimEnter", "SessionLoadPost" }, {
 	callback = vim.schedule_wrap(function()
 		update()
 		adopt(vim.api.nvim_list_bufs())
+	end),
+})
+vim.api.nvim_create_autocmd("DiagnosticChanged", {
+	group = group,
+	desc = "Files with errors are red",
+	callback = vim.schedule_wrap(function()
+		vim.cmd.redrawstatus({ bang = true })
 	end),
 })
 vim.api.nvim_create_autocmd("WinClosed", {

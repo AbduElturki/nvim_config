@@ -52,15 +52,21 @@ end
 
 ---@param win integer
 ---@param buf integer
-function M.render(win, buf)
-	local parts = vim.split(vim.b[buf].breadcrumb_path, "/")
+---@param short? boolean Leave out the folders
+function M.render(win, buf, short)
+	local path = vim.b[buf].breadcrumb_path
+	local parts = vim.split(short and vim.fs.basename(path) or path, "/")
 	for i, part in ipairs(parts) do
 		parts[i] = ("%%#%s#%s"):format(i == #parts and "CrumbFile" or "StatusLineDim", escape(part))
+	end
+	-- Without folders, cut the scopes before the file name
+	if short then
+		parts[#parts] = parts[#parts] .. "%<"
 	end
 	for _, name in ipairs(scope_names(win, buf)) do
 		parts[#parts + 1] = "%#CrumbScope#" .. escape(name)
 	end
-	return "%<" .. table.concat(parts, "%#StatusLineDim# › ") .. "%*%m%r"
+	return (short and "" or "%<") .. table.concat(parts, "%#StatusLineDim# › ") .. "%*%m%r"
 end
 
 vim.api.nvim_create_autocmd({ "BufWinEnter", "BufFilePost" }, {

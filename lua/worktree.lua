@@ -11,7 +11,8 @@ local M = {}
 ---@field current boolean The one this Neovim is in
 ---@field changes integer Number of changed files
 ---@field window? string Rex tab that is open in it
----@field hidden string[] Panes in it that are running outside any tab
+---@field session? { session_id: string, label: string }
+---@field hidden rex.Pane[] Panes in it that are running outside any tab
 ---@field agent? string State of its agent, such as "working"
 
 ---@param args string[]
@@ -74,14 +75,15 @@ local function add_status(items)
 		local out = git({ "-C", item.path, "status", "--porcelain" }) or ""
 		item.changes = #vim.split(out, "\n", { trimempty = true })
 	end
-	for _, pane in ipairs(rex.panes()) do
+	for _, pane in ipairs(rex.panes(true)) do
 		local item = containing(items, pane.process.cwd)
 		if item then
 			item.window = item.window or pane.window
+			item.session = item.session or pane.session
 			if not pane.window then
-				table.insert(item.hidden, pane.id)
+				table.insert(item.hidden, pane)
 			end
-			item.agent = item.agent or rex.agent_state(pane.id)
+			item.agent = item.agent or rex.agent_state(pane.id, pane.session.session_id)
 		end
 	end
 end
@@ -115,21 +117,33 @@ local function pick(items, prompt, callback)
 	end)
 end
 
----Start an agent on a new task in its own worktree, in a background tab.
+---Open a new worktree, with an agent, in a background tab.
 function M.new()
 	local items = worktrees()
 	if not items then
 		return
 	end
-	vim.ui.input({ prompt = "Task for the agent: " }, function(task)
-		if not task or not task:find("%S") then
+	vim.ui.input({ prompt = "Name of the new worktree: " }, function(name)
+		if not name or not name:find("%S") then
 			return
 		end
-		local out = rex.action("new_task", { project = items[1].path, task = task })
+		local out = rex.action("new_task", { project = items[1].path, name = name })
 		if out then
-			vim.notify("worktree: started " .. vim.json.decode(out).branch)
+			local tab = vim.json.decode(out)
+			vim.notify(("worktree: opened %s in session %s"):format(tab.branch, tab.session))
 		end
 	end)
+end
+
+---Only the Rex app can change which session it shows, so say where to go.
+---@param session { label: string, session_id: string }
+local function show_session(session)
+	if session.session_id ~= rex.session_id() then
+		-- Wait for the picker to close, as that clears messages
+		vim.defer_fn(function()
+			vim.notify(("worktree: it is in the Rex session %s"):format(session.label))
+		end, 100)
+	end
 end
 
 ---Go to a worktree's tab, opening one if needed.
@@ -141,9 +155,14 @@ function M.switch()
 	add_status(items)
 	pick(items, "Worktree", function(item)
 		if item.window then
-			rex.call({ "window", "focus", item.window })
+			rex.call({ "window", "focus", item.window, "-s", item.session.session_id })
+			show_session(item.session)
 		else
-			rex.action("open_task", { path = item.path })
+			local out = rex.action("open_task", { path = item.path })
+			if out then
+				local tab = vim.json.decode(out)
+				show_session({ label = tab.session, session_id = tab.session_id })
+			end
 		end
 	end)
 end
@@ -171,10 +190,10 @@ function M.remove()
 			return
 		end
 		if item.window then
-			rex.call({ "window", "close", item.window })
+			rex.call({ "window", "close", item.window, "-s", item.session.session_id })
 		end
 		for _, pane in ipairs(item.hidden) do
-			rex.call({ "block", "close", pane })
+			rex.call({ "block", "close", pane.id, "-s", pane.session.session_id })
 		end
 		require("session").forget(item.path)
 		require("pr").forget(item.path)

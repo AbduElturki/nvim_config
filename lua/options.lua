@@ -13,7 +13,8 @@ o.showmode = false
 o.pumborder = "rounded"
 o.fillchars = "eob: ,diff:╱,fold: ,foldopen:▾,foldclose:▸"
 o.list = true
-vim.opt.listchars = { tab = "  ", leadmultispace = "│ ", trail = "·", nbsp = "␣" }
+vim.opt.listchars = { tab = "  ", leadmultispace = "│ ", trail = "·", nbsp = "␣" } -- see autocmds.lua
+o.foldtext = "v:lua.require'folds'.text()"
 o.statusline = "%!v:lua.require'statusline'.render()"
 o.tabline = "%!v:lua.require'bufferline'.tabpages()"
 

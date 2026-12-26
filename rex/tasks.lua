@@ -1,5 +1,6 @@
--- Tasks: each one is a git worktree with its own tab, where a coding agent runs.
--- Neovim opens beside the agent when you want to look or edit.
+-- Tasks: each one is a git worktree with its own tab, in a session named after
+-- the project. A tab has Neovim on top, and the coding agent and a shell below.
+-- In a folder without git, the agent works in the folder itself.
 --
 -- Worktrees live next to the project: ~/Workspace/app-worktrees/fix-login
 --
@@ -10,6 +11,7 @@
 local agent = { "claude" }
 local agent_continue = { "claude", "--continue" }
 local projects_dir = os.getenv("HOME") .. "/Workspace"
+local editor_share = 0.62 -- height of Neovim in a tab
 
 local terminal = "com.superlogical.terminal"
 local shell = terminal .. ".shell"
@@ -41,6 +43,18 @@ local function project_root(dir)
 		return nil, err
 	end
 	return out:match("^worktree ([^\n]+)")
+end
+
+---The original checkout, or the folder itself if it isn't in a git repository.
+---@return string root
+---@return boolean is_git
+local function project_folder(dir)
+	local root, err = project_root(dir)
+	-- With any other error, don't let an agent loose outside a worktree
+	if not root and not err:find("not a git repository", 1, true) then
+		error(err, 0)
+	end
+	return root or dir, root ~= nil
 end
 
 ---The directory of the program running in a pane.
@@ -90,29 +104,127 @@ unset MAIN
 exec "$@"
 ]]
 
----Open a tab for a worktree with the agent in it.
-local function open_tab(root, path, branch, task, focus)
-	local command = { unpack(not task and has_conversation(path) and agent_continue or agent) }
-	if task then
-		-- A leading dash would be read as an option
-		command[#command + 1] = task:gsub("^%-", " -")
+---The name of a project's session. Two projects can have the same folder name,
+---so one that is nested deeper also gets its parent's.
+local function session_name(root)
+	local name = basename(root)
+	local top = projects_dir .. "/" .. name
+	if root ~= top and exists(top) then
+		name = basename(root:match("^(.*)/")) .. "/" .. name
+	end
+	return name
+end
+
+local function find_session(name)
+	for _, session in ipairs(check(rex.call("session.list", {})).sessions or {}) do
+		if session.label == name then
+			return session.session_id
+		end
+	end
+end
+
+---Call a method on any session. An action itself can only change the one it was
+---started in, but the rex command can change them all.
+local function call_session(method, args)
+	local program = os.getenv("HOME")
+		.. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current"
+		.. "/Rex Server.app/Contents/MacOS/rex"
+	local endpoint = check(rex.call("server.status", {})).listeners[1].endpoint
+	local result = check(rex.exec({
+		exists(program) and program or "rex",
+		"-S",
+		endpoint,
+		"api",
+		"call",
+		method,
+		"-",
+	}, { stdin = rex.json.encode(args), timeout = 15 }))
+	if not result.ok then
+		return nil, (result.stderr:gsub("%s+$", ""))
+	end
+	return rex.json.decode(result.stdout)
+end
+
+local function pane(label, command, cwd)
+	if command then
+		-- The theme's colors are for Rex's frame, see paint.zsh
+		command = { "sh", "-c", [[printf '\033]10;#f4f7fa\007\033]11;#1a1d23\007'; exec "$@"]], "sh", unpack(command) }
+	end
+	return rex.layout.block({ flavor = shell, label = label, options = { command = command, cwd = cwd } })
+end
+
+---Whether an action was started in the app, by a key or the command palette.
+local function in_app(ctx)
+	return ctx.origin == "key" or ctx.origin == "palette"
+end
+
+---Show a tab in the app. Neovim's calls have no app to show it in.
+local function go_to(ctx, session, window)
+	if in_app(ctx) then
+		rex.client.queue("session.select", { session_id = session, window_id = window })
+	end
+end
+
+---Open a tab for a checkout in its project's session: Neovim on top, the agent
+---and a shell below. A new worktree is set up first.
+local function open_tab(ctx, root, path, label, is_new, focus)
+	local command = { unpack(not is_new and has_conversation(path) and agent_continue or agent) }
+	if is_new then
 		local script = setup_script(root)
 		if exists(script) then
 			command = { "sh", "-c", with_setup, "setup", root, script, unpack(command) }
 		end
 	end
-	return check(rex.session.new_window({
-		window_label = (basename(root) .. ":" .. branch):sub(1, 128),
-		focus = focus,
-		layout = rex.layout.block({
-			flavor = shell,
-			label = "agent",
-			options = { command = command, cwd = path },
-		}),
-	}))
+	local layout = rex.layout.vertical(
+		editor_share,
+		pane("editor", { "nvim" }, path),
+		rex.layout.horizontal(0.5, pane("agent", command, path), pane("shell", nil, path))
+	)
+	label = label:sub(1, 128)
+
+	local name = session_name(root)
+	local session, window = find_session(name), nil
+	if session then
+		window = check(call_session("session.new_window", {
+			session_id = session,
+			window_label = label,
+			focus = focus,
+			layout = layout,
+		}))
+	else
+		local created = check(rex.call("session.create", {
+			label = name,
+			initial_windows = { { window_label = label, layout = layout } },
+		}))
+		session, window = created.session_id, created.initial_windows[1]
+	end
+	if focus then
+		check(call_session("session.focus_block", { session_id = session, block_id = window.block_ids[2] }))
+		go_to(ctx, session, window.window_id)
+	end
+	return { session = name, session_id = session, window_id = window.window_id }
 end
 
----Ask for a project. The one in the focused pane comes first.
+---Go to the tab of a project's own folder, on whatever branch it has, opening one
+---if needed.
+local function open_folder(ctx, root, is_git)
+	local branch = is_git and git(root, "branch", "--show-current") or ""
+	local label = branch ~= "" and branch or is_git and "detached" or basename(root)
+	local name = session_name(root)
+	local session = find_session(name)
+	-- shortcut: finds the tab by its label, so switching branch there opens a
+	-- second one. Compare the directories of the panes if that gets annoying.
+	for _, window in ipairs(session and check(call_session("session.view", { session_id = session })).windows or {}) do
+		if window.label == label then
+			go_to(ctx, session, window.window_id)
+			return { session = name, session_id = session, window_id = window.window_id }
+		end
+	end
+	return open_tab(ctx, root, root, label, false, true)
+end
+
+---Ask for a project: a folder in projects_dir, a repository deeper in it, or any
+---path that is typed. The one in the focused pane comes first.
 local function pick_project(ctx, title)
 	local items, seen = {}, {}
 	local function add(path, detail)
@@ -122,8 +234,30 @@ local function pick_project(ctx, title)
 		end
 	end
 	local dir = pane_dir(ctx.block_id)
-	add(dir and project_root(dir), "current")
-	-- A .git directory marks a project. In a worktree it is a file.
+	if dir and dir ~= os.getenv("HOME") then
+		add(project_folder(dir), "current")
+	end
+	local paths = {}
+	local folders = check(rex.exec({
+		"find",
+		projects_dir,
+		"-mindepth",
+		"1",
+		"-maxdepth",
+		"1",
+		"-type",
+		"d",
+		"!",
+		"-name",
+		".*",
+		"!",
+		"-name",
+		"*-worktrees",
+	}))
+	for path in folders.stdout:gmatch("[^\n]+") do
+		paths[#paths + 1] = path
+	end
+	-- A .git directory marks a repository. In a worktree it is a file.
 	local found = check(rex.exec({
 		"find",
 		projects_dir,
@@ -135,7 +269,6 @@ local function pick_project(ctx, title)
 		"d",
 		"-prune",
 	}))
-	local paths = {}
 	for path in found.stdout:gmatch("([^\n]+)/%.git") do
 		paths[#paths + 1] = path
 	end
@@ -143,33 +276,53 @@ local function pick_project(ctx, title)
 	for _, path in ipairs(paths) do
 		add(path)
 	end
-	return rex.ui.pick({ title = title or "New task in", placeholder = "Filter projects", items = items })
+	local picked = rex.ui.pick({
+		title = title or "New worktree in",
+		placeholder = "Filter, or type the path of a folder",
+		items = items,
+		allow_other = true,
+	})
+	if type(picked) ~= "table" then
+		return picked
+	end
+	local typed = picked.text:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^~", os.getenv("HOME"))
+	local path = typed:sub(1, 1) == "/" and typed or projects_dir .. "/" .. typed
+	-- Resolve "..", symlinks and a trailing slash
+	local real = check(rex.exec({ "sh", "-c", 'cd -- "$1" && pwd -P', "sh", path }))
+	if not real.ok then
+		error("No folder at " .. path, 0)
+	end
+	return (real.stdout:gsub("\n$", ""))
 end
 
 rex.action({
 	name = "new_task",
-	title = "Task: New…",
-	description = "Start an agent on a task in its own git worktree",
+	title = "Task: New Worktree…",
+	description = "Open a new git worktree with Neovim, an agent and a shell",
 	category = "Tasks",
 	keywords = "agent worktree claude",
-	args = { project = "string?", task = "string?", focus = "boolean?" },
+	args = { project = "string?", name = "string?", focus = "boolean?" },
 	run = function(ctx, args)
 		local project = args.project or pick_project(ctx)
 		if not project then
 			return
 		end
-		local task = args.task
+		local root, is_git = project_folder(project)
+		if not is_git then
+			-- Nothing to make a worktree of
+			return open_folder(ctx, root, false)
+		end
+		local title = args.name
 			or rex.ui.input({
-				title = "Task for " .. basename(project),
-				placeholder = "What should the agent do?",
-				confirm = "Start",
+				title = "New worktree of " .. basename(root),
+				placeholder = "Name of the branch, such as fix login",
+				confirm = "Create",
 			})
-		if not task or not task:find("%S") then
+		if not title or not title:find("%S") then
 			return
 		end
 
-		local root = check(project_root(project))
-		local name = slug(task)
+		local name = slug(title)
 		local branch, path, n = name, nil, 1
 		while true do
 			path = root .. "-worktrees/" .. branch
@@ -180,8 +333,13 @@ rex.action({
 			branch = name .. "-" .. n
 		end
 		check(git(root, "worktree", "add", "-b", branch, path))
-		local window = open_tab(root, path, branch, task, args.focus == true)
-		return { branch = branch, path = path, window_id = window.window_id }
+		-- From Rex, go to the new tab. Neovim asks for it in the background.
+		local focus = args.focus
+		if focus == nil then
+			focus = in_app(ctx)
+		end
+		local tab = open_tab(ctx, root, path, branch, true, focus)
+		return { branch = branch, path = path, window_id = tab.window_id, session = tab.session }
 	end,
 })
 
@@ -191,10 +349,46 @@ rex.action({
 	description = "Open a tab with an agent in an existing worktree",
 	category = "Tasks",
 	args = { path = "string" },
-	run = function(_, args)
+	run = function(ctx, args)
 		local root = check(project_root(args.path))
 		local branch = git(args.path, "branch", "--show-current")
-		open_tab(root, args.path, branch ~= "" and branch or "detached", nil, true)
+		return open_tab(ctx, root, args.path, branch ~= "" and branch or "detached", false, true)
+	end,
+})
+
+rex.action({
+	name = "open_folder",
+	title = "Task: Open Folder…",
+	description = "Open a project's own folder, without a new worktree",
+	category = "Tasks",
+	args = { project = "string?" },
+	run = function(ctx, args)
+		local project = args.project or pick_project(ctx, "Open")
+		if project then
+			return open_folder(ctx, project_folder(project))
+		end
+	end,
+})
+
+rex.action({
+	name = "open_project",
+	title = "Task: Go to Project…",
+	description = "Go to a project's session, creating it if needed",
+	category = "Tasks",
+	args = { project = "string?" },
+	run = function(ctx, args)
+		local project = args.project or pick_project(ctx, "Go to project")
+		if not project then
+			return
+		end
+		local root, is_git = project_folder(project)
+		local name = session_name(root)
+		local session = find_session(name)
+		if session then
+			go_to(ctx, session)
+			return { session = name }
+		end
+		return open_folder(ctx, root, is_git)
 	end,
 })
 
@@ -231,7 +425,33 @@ rex.action({
 	end,
 })
 
----Show Neovim beside the agent. Returns its block, and whether it was started.
+---The outermost split of a tab, or its only pane.
+local function whole_tab(window_id)
+	for _, window in ipairs(check(rex.session.view({})).windows) do
+		if window.window_id == window_id then
+			for _, layer in ipairs(window.layers) do
+				if layer.kind == "tiled" then
+					return layer.layout.split_id or layer.layout.block_id
+				end
+			end
+		end
+	end
+	error("The focused pane isn't in a tab", 0)
+end
+
+---Add a pane across the whole top of a tab.
+local function add_on_top(window_id, layout)
+	return check(rex.session.new_split({
+		anchor_id = whole_tab(window_id),
+		direction = "vertical",
+		side = "before",
+		ratio = editor_share,
+		focus = true,
+		layout = layout,
+	})).block_ids[1]
+end
+
+---Show Neovim above the other panes. Returns its block, and whether it was started.
 local function show_editor(ctx, extra)
 	local dir = pane_dir(ctx.block_id)
 	if not dir then
@@ -261,13 +481,10 @@ local function show_editor(ctx, extra)
 	end
 
 	if hidden then
-		check(rex.session.move_block({
-			block_id = hidden,
-			anchor_block_id = ctx.block_id,
-			direction = "horizontal",
-			side = "before",
-			ratio = 0.6,
-		}))
+		-- Only new panes can span the tab, so let Neovim take the place of one
+		local place = add_on_top(here, pane("place", { "cat" }))
+		check(rex.session.move_block({ block_id = hidden, anchor_block_id = place }))
+		check(rex.call("block.close", { session_id = ctx.session_id, block_id = place }))
 		rex.session.focus_block({ block_id = hidden })
 		return hidden, "restored"
 	end
@@ -276,21 +493,13 @@ local function show_editor(ctx, extra)
 	for _, arg in ipairs(extra or {}) do
 		command[#command + 1] = arg
 	end
-	local split = check(rex.session.new_split({
-		anchor_id = ctx.block_id,
-		direction = "horizontal",
-		side = "before",
-		ratio = 0.6,
-		focus = true,
-		layout = rex.layout.block({ flavor = shell, label = "editor", options = { command = command, cwd = root } }),
-	}))
-	return split.block_ids[1], "started"
+	return add_on_top(here, pane("editor", command, root)), "started"
 end
 
 rex.action({
 	name = "toggle_editor",
 	title = "Task: Show or Hide Neovim",
-	description = "Open Neovim beside the agent. Hiding it keeps it running.",
+	description = "Open Neovim above the agent. Hiding it keeps it running.",
 	category = "Tasks",
 	run = function(ctx)
 		local block, state = show_editor(ctx)
@@ -336,5 +545,7 @@ rex.action({
 })
 
 rex.bind("ctrl+s>n", "new_task")
+rex.bind("ctrl+s>o", "open_folder")
+rex.bind("ctrl+s>p", "open_project")
 rex.bind("ctrl+s>e", "toggle_editor")
 rex.bind("ctrl+s>v", "review_task")

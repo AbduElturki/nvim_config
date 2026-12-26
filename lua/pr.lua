@@ -17,6 +17,29 @@ local function current_view()
 	return view and view.panel and view.files and view.panel.ordered_file_list and view or nil
 end
 
+-- Icons in the file list
+local hl = require("diffview.hl")
+hl.get_file_icon = function(name)
+	local icon, group = require("icons").get(name)
+	return icon .. " ", group
+end
+
+-- The numbers of added and removed lines are drawn below instead, in color
+local render = require("diffview.scene.views.diff.render")
+package.loaded["diffview.scene.views.diff.render"] = function(panel)
+	local stats = {}
+	for _, file in panel.files:iter() do
+		if file.kind ~= "conflicting" then
+			stats[file], file.stats = file.stats, nil
+		end
+	end
+	local ok, err = pcall(render, panel)
+	for file, value in pairs(stats) do
+		file.stats = value
+	end
+	assert(ok, err)
+end
+
 local function state_file(toplevel)
 	return dir .. vim.fn.sha256(toplevel) .. ".json"
 end
@@ -114,7 +137,8 @@ local hints = {
 	{ "␣rc", "comment", 1 },
 	{ "␣rl", "list", 6 },
 	{ "␣ra", "send", 4 },
-	{ "g?", "keys", 7 },
+	{ "␣ru", "layout", 7 },
+	{ "g?", "keys", 8 },
 }
 
 ---The hints that fit in a number of columns.
@@ -166,6 +190,42 @@ local function update_bar()
 	vim.o.tabline = current_view() and "%!v:lua.require'pr'.tabline()" or "%!v:lua.require'bufferline'.tabpages()"
 end
 
+---Switch between two columns and one.
+function M.toggle_layout()
+	local view = current_view()
+	if not view then
+		vim.notify("review: open a review first (<Space>wr)")
+		return
+	end
+	local unified = require("unified")
+	unified.on = not unified.on
+	unified.apply(view)
+end
+
+---Called by Diffview for every window that shows a file.
+function M.on_window(win, layout)
+	-- Both sides have to line up
+	vim.wo[win][0].winbar = ""
+	vim.wo[win][0].wrap = false
+	vim.wo[win][0].conceallevel = 0
+	vim.schedule(function()
+		local view = current_view()
+		if not view or not vim.api.nvim_win_is_valid(win) then
+			return
+		end
+		local unified = require("unified")
+		if layout == "diff1_plain" and unified.on then
+			unified.show(view, win)
+		elseif layout == "diff2_horizontal" and unified.on then
+			-- A file that was added to the review after switching
+			unified.apply(view)
+		end
+		if package.loaded.review then
+			package.loaded.review.align()
+		end
+	end)
+end
+
 ---Compare with a commit, or show uncommitted changes. An open review of the
 ---same thing is reused.
 ---@param base? string
@@ -182,6 +242,7 @@ function M.open(base)
 	local view = current_view()
 	if view then
 		view.pr_base = base or ""
+		vim.t[view.tabpage].review = true
 	end
 	update_bar()
 end
@@ -212,15 +273,25 @@ vim.api.nvim_set_decoration_provider(ns, {
 		local root = view and view.panel.components and view.panel.components.comp
 		local comp = root and root:get_comp_on_line(row + 1)
 		if view and comp and comp.name == "file" then
-			local state = status(view.adapter.ctx.toplevel, comp.context.path)
-			if state then
-				vim.api.nvim_buf_set_extmark(buf, ns, row, 0, {
-					ephemeral = true,
-					virt_text = {
-						state == "viewed" and { "✓", "DiagnosticOk" } or { "● changed", "DiagnosticWarn" },
-					},
-				})
+			local file = comp.context
+			local state = status(view.adapter.ctx.toplevel, file.path)
+			local text = { { " " } }
+			if file.stats and file.stats.additions then
+				if file.stats.additions > 0 then
+					text[#text + 1] = { ("+%d "):format(file.stats.additions), "ReviewAdded" }
+				end
+				if file.stats.deletions > 0 then
+					text[#text + 1] = { ("-%d "):format(file.stats.deletions), "ReviewRemoved" }
+				end
 			end
+			text[#text + 1] = state == "viewed" and { "✓ ", "DiagnosticOk" }
+				or state == "changed" and { "● ", "DiagnosticWarn" }
+				or { "○ ", "Comment" }
+			vim.api.nvim_buf_set_extmark(buf, ns, row, 0, {
+				ephemeral = true,
+				virt_text = text,
+				virt_text_pos = "right_align",
+			})
 		end
 	end,
 })

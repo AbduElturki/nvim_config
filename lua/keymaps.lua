@@ -55,6 +55,7 @@ map("<leader>fk", lazy("fzf-lua", "keymaps"), "Find keymaps")
 map("<leader><leader>", lazy("fzf-lua", "resume"), "Resume last search")
 
 -- Files
+map("<leader>e", lazy("tree", "toggle"), "File tree")
 map("<leader>-", function()
 	local file = vim.api.nvim_buf_get_name(0)
 	require("terminal").yazi(vim.uv.fs_stat(file) and file or vim.fn.getcwd())
@@ -71,7 +72,13 @@ map(
 )
 map("<leader>gs", lazy("fzf-lua", "git_status"), "Git status")
 map("<leader>gc", lazy("fzf-lua", "git_commits"), "Git commits")
-map("<leader>gd", "<Cmd>DiffviewOpen<CR>", "Diff view")
+map("<leader>gd", lazy("pr", "open"), "Diff view")
+vim.keymap.set("n", "]c", function()
+	return vim.t.review and not vim.wo.diff and "<Cmd>lua require('unified').go(1)<CR>" or "]c"
+end, { expr = true, desc = "Next change" })
+vim.keymap.set("n", "[c", function()
+	return vim.t.review and not vim.wo.diff and "<Cmd>lua require('unified').go(-1)<CR>" or "[c"
+end, { expr = true, desc = "Previous change" })
 
 -- LSP. Built in: grn rename, gra code action, gri implementation, K hover
 map("gd", lazy("fzf-lua", "lsp_definitions"), "Go to definition")
@@ -88,7 +95,11 @@ map("<leader>fm", function()
 end, "Format file")
 
 -- Terminals
-map("<leader>m", lazy("mini.map", "toggle"), "Toggle minimap")
+map("<leader>m", function()
+	local map = require("mini.map")
+	map.toggle()
+	vim.g.minimap = map.current.win_data[vim.api.nvim_get_current_tabpage()] ~= nil
+end, "Toggle minimap")
 map("<leader>tt", lazy("terminal", "toggle", "shell"), "Toggle terminal")
 map("<leader>tn", lazy("terminal", "toggle", "node", { cmd = { "node" } }), "Toggle Node")
 map("<leader>tp", lazy("terminal", "toggle", "python", { cmd = { "python3" } }), "Toggle Python")
@@ -132,9 +143,10 @@ if in_rex then
 	map("]r", lazy("review", "go", 1), "Next comment")
 	map("[r", lazy("review", "go", -1), "Previous comment")
 	map("<leader>rv", lazy("pr", "toggle_viewed"), "Mark file as viewed")
+	map("<leader>ru", lazy("pr", "toggle_layout"), "Review in one or two columns")
 	map("<leader>rt", lazy("rex", "reset_target"), "Choose another pane to send to")
 
-	map("<leader>wn", lazy("worktree", "new"), "New task with agent")
+	map("<leader>wn", lazy("worktree", "new"), "New worktree with agent")
 	map("<leader>ww", lazy("worktree", "switch"), "Switch worktree")
 	map("<leader>wr", lazy("worktree", "review"), "Review changes in this worktree")
 	map("<leader>wd", lazy("worktree", "remove"), "Remove worktree")

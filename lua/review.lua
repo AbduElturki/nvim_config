@@ -17,6 +17,7 @@ local ns = vim.api.nvim_create_namespace("user.review")
 ---@field last integer
 ---@field code string[]
 ---@field text string
+---@field height? integer Lines its box takes
 
 local comments = {} ---@type review.Comment[]
 
@@ -55,16 +56,96 @@ local function refresh(comment)
 	end
 end
 
+---A comment as a box to show below the code.
+---@param comment review.Comment
+---@param width integer
+local function box(comment, width)
+	local inner = math.max(10, math.min(76, width - 6))
+	local lines = {}
+	for _, text in ipairs(vim.split(comment.text, "\n")) do
+		repeat
+			-- Break at a space if there is one
+			local part = vim.fn.strcharpart(text, 0, inner)
+			if vim.fn.strchars(text) > inner then
+				part = part:match("^(.+) ") or part
+			end
+			lines[#lines + 1] = part
+			text = text:sub(#part + 1):gsub("^ ", "")
+		until text == ""
+	end
+	local border = "ReviewBorder"
+	local result = { { { " ╭─ Comment " .. ("─"):rep(inner - 8) .. "╮", border } } }
+	for _, text in ipairs(lines) do
+		local pad = (" "):rep(inner - vim.fn.strdisplaywidth(text))
+		result[#result + 1] = { { " │ ", border }, { text .. pad, "Normal" }, { " │", border } }
+	end
+	result[#result + 1] = { { " ╰" .. ("─"):rep(inner + 2) .. "╯", border } }
+	return result
+end
+
+local pad_ns = vim.api.nvim_create_namespace("user.review.pad")
+
+---Leave as much room on the other side of a diff as the comments take, so that
+---both sides stay lined up.
+function M.align()
+	local lib = package.loaded["diffview.lib"]
+	local view = lib and lib.get_current_view()
+	local layout = view and view.cur_layout
+	local a = layout and layout.a and layout.a.file and layout.a.file.bufnr
+	local b = layout and layout.b and layout.b.file and layout.b.file.bufnr
+	if not a or not b or not vim.api.nvim_buf_is_loaded(a) or not vim.api.nvim_buf_is_loaded(b) then
+		return
+	end
+	local function text(buf)
+		return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") .. "\n"
+	end
+	local hunks ---@type integer[][]?
+	for _, buf in ipairs({ a, b }) do
+		vim.api.nvim_buf_clear_namespace(buf, pad_ns, 0, -1)
+	end
+	for _, comment in ipairs(comments) do
+		if comment.buf == a or comment.buf == b then
+			hunks = hunks or vim.text.diff(text(a), text(b), { result_type = "indices" }) --[[@as integer[][] ]]
+			local from, to = comment.buf == a and 1 or 3, comment.buf == a and 3 or 1
+			local line, shift = comment.last, 0
+			for _, hunk in ipairs(hunks) do
+				-- A side without lines gives the line before the change
+				local first = hunk[from] + (hunk[from + 1] == 0 and 1 or 0)
+				local other = hunk[to] + (hunk[to + 1] == 0 and 1 or 0)
+				if line < first then
+					break
+				elseif line < first + hunk[from + 1] then
+					line = math.min(other + line - first, math.max(other + hunk[to + 1] - 1, other - 1))
+					shift = 0
+					break
+				end
+				shift = other + hunk[to + 1] - first - hunk[from + 1]
+			end
+			local target = comment.buf == a and b or a
+			line = math.max(1, math.min(line + shift, vim.api.nvim_buf_line_count(target)))
+			local blank = {}
+			for i = 1, comment.height do
+				blank[i] = { { "" } }
+			end
+			vim.api.nvim_buf_set_extmark(target, pad_ns, line - 1, 0, { virt_lines = blank })
+		end
+	end
+end
+
 ---@param comment review.Comment
 local function draw(comment)
+	local win = vim.fn.bufwinid(comment.buf)
+	local lines = box(comment, win ~= -1 and vim.fn.getwininfo(win)[1].width - vim.fn.getwininfo(win)[1].textoff or 80)
+	comment.height = #lines
 	-- Cover the whole range, so that edits above and inside it are followed
 	comment.mark = vim.api.nvim_buf_set_extmark(comment.buf, ns, comment.first - 1, 0, {
 		id = comment.mark,
 		end_row = comment.last - 1,
 		sign_text = "»",
 		sign_hl_group = "DiagnosticSignInfo",
-		virt_lines = { { { "  » " .. comment.text, "DiagnosticVirtualTextInfo" } } },
+		virt_lines = lines,
 	})
+	M.align()
 end
 
 ---The comment on the cursor line, if any.
@@ -85,6 +166,39 @@ local function delete(index)
 	if vim.api.nvim_buf_is_valid(comment.buf) then
 		vim.api.nvim_buf_del_extmark(comment.buf, ns, comment.mark)
 	end
+	M.align()
+end
+
+---Ask for a text of one or more lines.
+---@param text string
+---@param done fun(text: string)
+local function edit(text, done)
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].bufhidden = "wipe"
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n"))
+	local win = vim.api.nvim_open_win(buf, true, {
+		relative = "cursor",
+		row = 1,
+		col = 0,
+		width = math.min(80, vim.o.columns - 4),
+		height = 5,
+		style = "minimal",
+		title = " Comment ",
+		footer = " Enter save · Shift+Enter or Ctrl+J new line · Esc q cancel ",
+	})
+	vim.wo[win].wrap = true
+	vim.wo[win].linebreak = true
+	vim.bo[buf].autocomplete = false
+	local function save()
+		local result = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+		vim.cmd.stopinsert()
+		vim.api.nvim_win_close(win, true)
+		done(vim.trim(result))
+	end
+	vim.keymap.set({ "i", "n" }, "<CR>", save, { buffer = buf })
+	vim.keymap.set("i", "<S-CR>", "<C-j>", { buffer = buf })
+	vim.keymap.set("n", "q", "<Cmd>close<CR>", { buffer = buf, nowait = true })
+	vim.cmd("startinsert!")
 end
 
 ---Comment on the current line or selection. On a line that already has a
@@ -104,10 +218,7 @@ function M.comment()
 	else
 		index = at_cursor()
 	end
-	vim.ui.input({ prompt = "Comment: ", default = index and comments[index].text }, function(text)
-		if not text then
-			return
-		end
+	edit(index and comments[index].text or "", function(text)
 		if not text:find("%S") then
 			if index then
 				delete(index)
@@ -232,7 +343,7 @@ function M.list()
 		prompt = "Comments",
 		format_item = function(comment)
 			local where = vim.fn.fnamemodify(comment.path, ":t") .. ":" .. comment.first
-			return ("%s%s  %s"):format(where, comment.old and " (old)" or "", comment.text)
+			return ("%s%s  %s"):format(where, comment.old and " (old)" or "", (comment.text:gsub("\n", " ")))
 		end,
 	}, function(comment)
 		if comment then
@@ -286,7 +397,7 @@ local function format(dir)
 			lines,
 			comment.old and " (in the version before your change)" or "",
 			"   > " .. table.concat(comment.code, "\n   > "),
-			"   " .. comment.text
+			"   " .. comment.text:gsub("\n", "\n   ")
 		)
 	end
 	return table.concat(parts, "\n\n")

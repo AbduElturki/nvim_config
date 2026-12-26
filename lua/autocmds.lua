@@ -12,6 +12,60 @@ autocmd("FileType", {
 	end,
 })
 
+autocmd("FileType", {
+	group = group,
+	pattern = { "markdown", "text", "gitcommit" },
+	desc = "Wrap prose, and hide Markdown's symbols except on the cursor line",
+	callback = function(ev)
+		if vim.api.nvim_get_current_buf() ~= ev.buf or vim.wo.diff or vim.t.review then
+			return
+		end
+		local wo = vim.wo[0][0]
+		wo.wrap = true
+		wo.linebreak = true
+		wo.breakindent = true
+		wo.breakindentopt = "list:-1"
+		vim.bo.formatlistpat = [[^\s*\d\+[.)]\s\+\|^\s*[-*+]\s\+]]
+		wo.colorcolumn = ""
+		wo.conceallevel = ev.match == "markdown" and 2 or 0
+		-- Move by what you see, except with a count
+		for _, key in ipairs({ "j", "k" }) do
+			vim.keymap.set({ "n", "x" }, key, function()
+				return vim.v.count == 0 and "g" .. key or key
+			end, { buffer = ev.buf, expr = true })
+		end
+	end,
+})
+
+---How many spaces a file indents with, from its first lines.
+local function indent_width(buf)
+	local count, best, previous = {}, nil, 0
+	for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, 200, false)) do
+		if line:find("%S") then
+			local indent = #line:match("^ *")
+			local step = indent - previous
+			if step >= 2 and step <= 8 then
+				count[step] = (count[step] or 0) + 1
+				best = (not best or count[step] > count[best]) and step or best
+			end
+			previous = indent
+		end
+	end
+	return best or vim.fn.shiftwidth()
+end
+
+autocmd("BufWinEnter", {
+	group = group,
+	desc = "One indent guide per level",
+	callback = function(ev)
+		if vim.bo[ev.buf].buftype == "" then
+			local prose = vim.list_contains({ "markdown", "text", "gitcommit" }, vim.bo[ev.buf].filetype)
+			local guide = prose and " " or "│" .. (" "):rep(indent_width(ev.buf) - 1)
+			vim.wo[0][0].listchars = vim.go.listchars:gsub("leadmultispace:[^,]*", "leadmultispace:" .. guide)
+		end
+	end,
+})
+
 local function disk_mtime(buf)
 	local stat = vim.uv.fs_stat(vim.api.nvim_buf_get_name(buf))
 	return stat and ("%d.%d"):format(stat.mtime.sec, stat.mtime.nsec)
