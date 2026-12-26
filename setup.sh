@@ -46,7 +46,7 @@ add 'zsh/pokemon.zsh' 'source ~/.config/zsh/pokemon.zsh'
 sh "$here/zsh/get-sprites.sh" || echo "Couldn't download the sprites. The prompt works without them"
 
 step "Neovim plugins"
-nvim --headless -c 'qa!'
+NVIM_SETUP=1 nvim --headless -c 'qa!'
 echo
 
 step "Rex"

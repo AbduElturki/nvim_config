@@ -148,7 +148,7 @@ require("gitsigns").setup({
 	current_line_blame_opts = { delay = 1500 },
 })
 
-require("nvim-treesitter").install({
+local parsers = require("nvim-treesitter").install({
 	"bash",
 	"c",
 	"cmake",
@@ -168,6 +168,10 @@ require("nvim-treesitter").install({
 	"yaml",
 	"zig",
 })
+-- ../../setup.sh quits Neovim right after this
+if vim.env.NVIM_SETUP then
+	parsers:wait(300000)
+end
 
 require("conform").setup({
 	formatters_by_ft = {
