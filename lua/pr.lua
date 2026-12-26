@@ -161,9 +161,9 @@ function M.tabline()
 	return bar .. fitting_hints(vim.o.columns - used)
 end
 
----Show the bar in review tabs only. Other tabs keep the normal tab line.
+---Show the bar in review tabs only. Other tabs list the tabs.
 local function update_bar()
-	vim.o.tabline = current_view() and "%!v:lua.require'pr'.tabline()" or ""
+	vim.o.tabline = current_view() and "%!v:lua.require'pr'.tabline()" or "%!v:lua.require'bufferline'.tabpages()"
 end
 
 ---Compare with a commit, or show uncommitted changes. An open review of the

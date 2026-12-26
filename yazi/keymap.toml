@@ -1,0 +1,5 @@
+# Only for the yazi that Neovim opens, see lua/terminal.lua
+[[mgr.prepend_keymap]]
+on = "v"
+run = "plugin vsplit"
+desc = "Open in a vertical split"

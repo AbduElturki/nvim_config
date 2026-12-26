@@ -10,12 +10,12 @@ o.scrolloff = 8
 o.wrap = false
 o.winborder = "rounded"
 o.showmode = false
-o.laststatus = 3 -- one status line for all splits
 o.pumborder = "rounded"
 o.fillchars = "eob: ,diff:╱,fold: ,foldopen:▾,foldclose:▸"
 o.list = true
 vim.opt.listchars = { tab = "  ", leadmultispace = "│ ", trail = "·", nbsp = "␣" }
 o.statusline = "%!v:lua.require'statusline'.render()"
+o.tabline = "%!v:lua.require'bufferline'.tabpages()"
 
 -- Indentation
 o.tabstop = 2

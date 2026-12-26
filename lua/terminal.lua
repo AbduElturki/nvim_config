@@ -26,6 +26,7 @@ end
 ---@class terminal.Opts
 ---@field cmd? string[] Defaults to your shell
 ---@field cwd? string
+---@field env? table<string, string>
 ---@field tui? boolean Leave <Esc> to the program instead of leaving terminal mode
 ---@field on_exit? fun()
 ---@field hint? string Keys to show below the terminal
@@ -53,6 +54,7 @@ function M.open(key, opts)
 	term.job = vim.fn.jobstart(opts.cmd or { vim.o.shell }, {
 		term = true,
 		cwd = opts.cwd,
+		env = opts.env,
 		on_exit = function()
 			if terms[key] == term then
 				terms[key] = nil
@@ -95,14 +97,22 @@ end
 ---@param path string
 function M.yazi(path)
 	local chosen = vim.fn.tempname()
+	local vsplit = vim.fn.tempname() -- created by yazi/plugins/vsplit.yazi
 	M.open("yazi", {
 		cmd = { "yazi", "--chooser-file", chosen, path },
+		env = { YAZI_CONFIG_HOME = vim.fn.stdpath("config") .. "/yazi", NVIM_YAZI_VSPLIT = vsplit },
 		tui = true,
-		hint = "Enter open · q cancel · ~ help",
+		hint = "Enter open · v open beside · q cancel · ~ help",
 		on_exit = function()
+			local open = vim.cmd.edit
+			if vim.fn.delete(vsplit) == 0 then
+				open = function(file)
+					vim.cmd("rightbelow vsplit " .. file)
+				end
+			end
 			if vim.fn.filereadable(chosen) == 1 then
 				for _, file in ipairs(vim.fn.readfile(chosen)) do
-					vim.cmd.edit(vim.fn.fnameescape(file))
+					open(vim.fn.fnameescape(file))
 				end
 				vim.fn.delete(chosen)
 			end

@@ -24,6 +24,7 @@ vim.pack.add({
 	gh("sindrets/diffview.nvim"),
 	{ src = gh("nvim-treesitter/nvim-treesitter"), version = "main" },
 	gh("stevearc/conform.nvim"),
+	gh("nvim-mini/mini.map"),
 	gh("mfussenegger/nvim-dap"),
 	gh("mfussenegger/nvim-dap-python"),
 	gh("igorlfs/nvim-dap-view"),
@@ -39,6 +40,19 @@ require("tokyonight").setup({
 		hl.ColorColumn = { bg = c.bg_highlight }
 		hl.StatusLine = { fg = c.fg_sidebar, bg = c.bg_statusline }
 		hl.StatusLineBranch = { fg = c.magenta, bg = c.bg_statusline }
+		hl.TabLine = { fg = c.fg_dark, bg = c.bg_statusline }
+		hl.CrumbFile = { fg = c.fg, bg = c.bg_statusline, bold = true }
+		hl.TabLineFill = { bg = c.bg_statusline }
+		hl.CrumbScope = { fg = c.blue, bg = c.bg_statusline }
+		hl.WinBar = { bg = c.bg_statusline }
+		hl.WinBarNC = { bg = c.bg_statusline }
+		-- The focused file, the file shown in another split, and the rest
+		hl.TabActive = { fg = c.fg, bg = c.bg, bold = true }
+		hl.TabActiveEdge = { fg = c.blue, bg = c.bg }
+		hl.TabVisible = { fg = c.fg_dark, bg = c.bg }
+		hl.TabVisibleEdge = { fg = c.fg_gutter, bg = c.bg }
+		hl.TabInactive = { fg = c.dark5, bg = c.bg_statusline }
+		hl.TabInactiveEdge = { fg = c.bg_statusline, bg = c.bg_statusline }
 		hl.StatusLineDim = { fg = c.dark5, bg = c.bg_statusline }
 		for name, color in pairs({
 			Normal = c.blue,
@@ -67,7 +81,35 @@ require("which-key").setup({
 	},
 })
 
-require("diffview").setup({ use_icons = false, enhanced_diff_hl = true })
+local map = require("mini.map")
+map.setup({
+	integrations = {
+		map.gen_integration.builtin_search(),
+		map.gen_integration.diagnostic(),
+		map.gen_integration.gitsigns(),
+	},
+	symbols = { encode = map.gen_encode_symbols.dot("4x2") },
+	window = { width = 12, show_integration_count = false },
+})
+vim.api.nvim_create_autocmd("VimEnter", {
+	callback = vim.schedule_wrap(function()
+		-- It floats over the text, so not in narrow windows
+		if vim.o.columns >= 110 then
+			map.open()
+		end
+	end),
+})
+
+require("diffview").setup({
+	use_icons = false,
+	enhanced_diff_hl = true,
+	hooks = {
+		-- Both sides have to line up
+		diff_buf_win_enter = function(_, win)
+			vim.wo[win][0].winbar = ""
+		end,
+	},
+})
 
 require("gitsigns").setup({
 	current_line_blame = true,

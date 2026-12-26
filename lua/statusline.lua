@@ -18,12 +18,15 @@ local function escape(s)
 end
 
 function M.render()
-	local buf = vim.api.nvim_win_get_buf(vim.g.statusline_winid)
+	local win = vim.g.statusline_winid
+	local buf = vim.api.nvim_win_get_buf(win)
+	local focused = win == vim.api.nvim_get_current_win()
+	local wide = vim.api.nvim_win_get_width(win) >= 70
 	local mode = modes[vim.api.nvim_get_mode().mode:sub(1, 1)] or modes.n
-	local parts = { ("%%#%s# %s %%*"):format(mode[2], mode[1]) }
+	local parts = { focused and ("%%#%s# %s %%*"):format(mode[2], mode[1]) or "" }
 
 	local git = vim.b[buf].gitsigns_status_dict
-	if git and git.head and git.head ~= "" then
+	if wide and git and git.head and git.head ~= "" then
 		parts[#parts + 1] = ("%%#StatusLineBranch#%s%%*"):format(escape(git.head))
 		local changes = vim.b[buf].gitsigns_status
 		if changes and changes ~= "" then
@@ -37,16 +40,18 @@ function M.render()
 		parts[#parts + 1] = "Changed files"
 	elseif name:find("^diffview://") then
 		parts[#parts + 1] = "%<%t (old version)"
+	elseif vim.b[buf].breadcrumb_path then
+		parts[#parts + 1] = require("breadcrumb").render(win, buf)
 	else
 		parts[#parts + 1] = "%<%f%m%r"
 	end
 	parts[#parts + 1] = "%="
 	parts[#parts + 1] = escape(vim.ui.progress_status())
 	parts[#parts + 1] = vim.diagnostic.status(buf)
-	if vim.bo[buf].filetype ~= "" then
+	if wide and vim.bo[buf].filetype ~= "" then
 		parts[#parts + 1] = "%#StatusLineDim#" .. escape(vim.bo[buf].filetype) .. "%*"
 	end
-	parts[#parts + 1] = ("%%#%s# %%l:%%c %%p%%%% %%*"):format(mode[2])
+	parts[#parts + 1] = ("%%#%s# %%l:%%c %%p%%%% %%*"):format(focused and mode[2] or "StatusLineDim")
 
 	return table.concat(
 		vim.tbl_filter(function(part)
