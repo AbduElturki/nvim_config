@@ -4,7 +4,7 @@ set -eu
 task=$(cd "$(dirname "$0")" && pwd)/task
 top=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$top"' EXIT
-export TASK_PROJECTS="$top/ws" XDG_STATE_HOME="$top/state"
+export TASK_PROJECTS="$top/ws" XDG_STATE_HOME="$top/state" XDG_CONFIG_HOME="$top/config"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 tab=$(printf '\t')
 
@@ -43,6 +43,10 @@ fails "new without commits" "no git commits" "$task" new "$top/ws/empty" x
 "$task" remember "$top/out/my notes"
 "$task" remember "$app"
 is "projects" "$(printf '%s\n' "$top/ws/empty" "$top/ws/group" "$app" "$top/ws/plain" "$top/out/my notes")" "$("$task" projects)"
+
+mkdir -p "$top/config/rex" "$top/more/one" "$top/more/two"
+printf '%s\n\n%s' "$top/nope" "$top/more" >"$top/config/rex/folders"
+is "projects in other folders" "$(printf '%s\n' "$top/ws/empty" "$top/ws/group" "$app" "$top/ws/plain" "$top/more/one" "$top/more/two" "$top/out/my notes")" "$("$task" projects)"
 
 one=$app-worktrees/fix-the-login
 is "new" "$one${tab}fix-the-login" "$("$task" new "$app" 'Fix the login!')"

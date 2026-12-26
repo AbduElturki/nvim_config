@@ -30,4 +30,7 @@ Neovim on top and the agent and a shell below.
 `sh rex/task_test.sh`. Every key works in any folder. Without git there are no
 worktrees or reviews: `ctrl+s n` opens the folder and `ctrl+s d` closes its tab.
 
-Setup scripts in `~/.config/rex/setup/` are personal and not kept here.
+Projects are looked for in `~/Workspace`. To look elsewhere too, add folders to
+`~/.config/rex/folders`, one on each line.
+
+That file and the setup scripts in `~/.config/rex/setup/` are personal and not kept here.

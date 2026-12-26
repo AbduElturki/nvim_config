@@ -12,11 +12,15 @@
 #   task remember DIR        Offer a folder outside $TASK_PROJECTS as a project
 #   task unsaved DIR         Fail if a Neovim in DIR has unsaved files
 #
+# Projects are looked for in ~/Workspace ($TASK_PROJECTS), and in the folders in
+# ~/.config/rex/folders, one on each line.
+#
 # Output is separated by tabs. Worktrees go in DIR-worktrees, next to the project.
 set -eu
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 export LC_ALL=en_US.UTF-8 LANGUAGE=C
 projects=${TASK_PROJECTS:-$HOME/Workspace}
+folders=${XDG_CONFIG_HOME:-$HOME/.config}/rex/folders
 recent=${XDG_STATE_HOME:-$HOME/.local/state}/task/recent
 
 die() {
@@ -166,10 +170,18 @@ finish() {
 projects() {
 	{
 		{
-			find "$projects" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*-worktrees'
-			# A .git directory marks a repository. In a worktree it is a file.
-			find "$projects" -maxdepth 3 -name .git -type d -prune | sed 's,/\.git$,,'
-		} 2>/dev/null | sort
+			printf '%s\n' "$projects"
+			if [ -f "$folders" ]; then cat "$folders"; fi
+			echo
+		} | while IFS= read -r line; do
+			# Skip empty lines, and folders that aren't there, such as on a drive
+			if [ -z "$line" ] || ! dir=$(resolve "$line" 2>/dev/null); then continue; fi
+			{
+				find "$dir" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*-worktrees'
+				# A .git directory marks a repository. In a worktree it is a file.
+				find "$dir" -maxdepth 3 -name .git -type d -prune | sed 's,/\.git$,,'
+			} 2>/dev/null | sort
+		done
 		if [ -f "$recent" ]; then
 			while IFS= read -r path; do
 				if [ -d "$path" ]; then printf '%s\n' "$path"; fi
