@@ -25,26 +25,33 @@ local function git(args)
 	vim.notify("git: " .. vim.trim(out.stderr), vim.log.levels.ERROR)
 end
 
+---Run the script that Rex uses too.
+---@param ... string
+---@return string? output nil after reporting an error
+local function task(...)
+	local out = vim.system({ vim.fn.stdpath("config") .. "/rex/task", ... }, { text = true }):wait()
+	if out.code == 0 then
+		return vim.trim(out.stdout)
+	end
+	vim.notify("worktree: " .. vim.trim(out.stderr), vim.log.levels.ERROR)
+end
+
 ---@return worktree.Item[]?
 local function worktrees()
-	local out = git({ "worktree", "list", "--porcelain" })
+	local out = task("list")
 	if not out then
 		return
 	end
 	local items = {} ---@type worktree.Item[]
-	for _, entry in ipairs(vim.split(out, "\n\n", { trimempty = true })) do
-		local path = assert(entry:match("^worktree ([^\n]+)"))
-		-- Skip worktrees whose directory was deleted by hand
-		if vim.uv.fs_stat(path) then
-			items[#items + 1] = {
-				path = path,
-				branch = entry:match("\nbranch refs/heads/([^\n]+)") or "(detached)",
-				main = #items == 0,
-				current = false,
-				changes = 0,
-				hidden = {},
-			}
-		end
+	for path, branch in out:gmatch("([^\t\n]+)\t([^\n]+)") do
+		items[#items + 1] = {
+			path = path,
+			branch = branch,
+			main = #items == 0,
+			current = false,
+			changes = 0,
+			hidden = {},
+		}
 	end
 	return items
 end
@@ -186,7 +193,7 @@ function M.remove()
 		)
 		local confirmed = vim.fn.confirm(question, "&Remove\n&Cancel", 2) == 1
 		vim.cmd.redraw() -- clear the question, or the next message asks for Enter
-		if not confirmed or not git({ "worktree", "remove", item.path }) then
+		if not confirmed or not task("finish", item.path) then
 			return
 		end
 		if item.window then
@@ -195,7 +202,6 @@ function M.remove()
 		for _, pane in ipairs(item.hidden) do
 			rex.call({ "block", "close", pane.id, "-s", pane.session.session_id })
 		end
-		require("session").forget(item.path)
 		require("pr").forget(item.path)
 		vim.notify("worktree: removed, branch " .. item.branch .. " kept")
 	end)
@@ -229,7 +235,7 @@ end
 ---@return string?
 local function target_branch(items, here)
 	-- Tasks branch off from whatever the main checkout is on
-	if not here.main and items[1].branch ~= "(detached)" then
+	if not here.main and items[1].branch ~= "detached" then
 		return items[1].branch
 	end
 	local function exists(ref)

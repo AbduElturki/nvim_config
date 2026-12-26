@@ -1,6 +1,7 @@
 -- Tasks: each one is a git worktree with its own tab, in a session named after
 -- the project. A tab has Neovim on top, and the coding agent and a shell below.
 -- In a folder without git, the agent works in the folder itself.
+-- The git side is in the script next to this file, ./task.
 --
 -- Worktrees live next to the project: ~/Workspace/app-worktrees/fix-login
 --
@@ -10,7 +11,8 @@
 
 local agent = { "claude" }
 local agent_continue = { "claude", "--continue" }
-local projects_dir = os.getenv("HOME") .. "/Workspace"
+local projects_dir = os.getenv("TASK_PROJECTS") or os.getenv("HOME") .. "/Workspace"
+local task_script = os.getenv("HOME") .. "/.config/nvim/rex/task"
 local editor_share = 0.62 -- height of Neovim in a tab
 
 local terminal = "com.superlogical.terminal"
@@ -33,50 +35,36 @@ local function git(dir, ...)
 end
 
 local function basename(path)
-	return path:match("([^/]+)/*$")
+	return path:match("([^/]+)/*$") or path
 end
 
----The original checkout that a directory belongs to, even from a worktree.
-local function project_root(dir)
-	local out, err = git(dir, "worktree", "list", "--porcelain")
-	if not out then
-		return nil, err
-	end
-	return out:match("^worktree ([^\n]+)")
+local function exists(path)
+	return rex.exec({ "test", "-e", path }).ok
 end
 
----The original checkout, or the folder itself if it isn't in a git repository.
----@return string root
----@return boolean is_git
-local function project_folder(dir)
-	local root, err = project_root(dir)
-	-- With any other error, don't let an agent loose outside a worktree
-	if not root and not err:find("not a git repository", 1, true) then
-		error(err, 0)
+---Run ./task, or fail the action with its error message. A path that was typed
+---without a leading / or ~ starts from projects_dir.
+local function task(...)
+	local r =
+		check(rex.exec({ task_script, ... }, { timeout = 300, cwd = exists(projects_dir) and projects_dir or nil }))
+	if not r.ok then
+		error((r.stderr:gsub("%s+$", "")), 0)
 	end
-	return root or dir, root ~= nil
+	return (r.stdout:gsub("\n$", ""))
+end
+
+---The project of a folder: its original checkout, or the folder itself if it
+---doesn't use git.
+---@return { path: string, is_git: boolean, name: string }
+local function project_of(dir)
+	local path, kind, name = task("root", dir):match("^(.-)\t(.-)\t(.*)$")
+	return { path = path, is_git = kind == "git", name = name }
 end
 
 ---The directory of the program running in a pane.
 local function pane_dir(block_id)
 	local process = block_id and rex.block.call(terminal, "process", { block_id = block_id })
 	return process and process.foreground and process.foreground.cwd
-end
-
----Turn "Fix the login redirect!" into "fix-the-login-redirect".
-local function slug(text)
-	local words = {}
-	for word in text:lower():gmatch("[a-z0-9]+") do
-		words[#words + 1] = word
-		if #words == 5 then
-			break
-		end
-	end
-	return #words > 0 and table.concat(words, "-"):sub(1, 50) or "task"
-end
-
-local function exists(path)
-	return rex.exec({ "test", "-e", path }).ok
 end
 
 local function setup_script(root)
@@ -103,17 +91,6 @@ sh -e "$script" || {
 unset MAIN
 exec "$@"
 ]]
-
----The name of a project's session. Two projects can have the same folder name,
----so one that is nested deeper also gets its parent's.
-local function session_name(root)
-	local name = basename(root)
-	local top = projects_dir .. "/" .. name
-	if root ~= top and exists(top) then
-		name = basename(root:match("^(.*)/")) .. "/" .. name
-	end
-	return name
-end
 
 local function find_session(name)
 	for _, session in ipairs(check(rex.call("session.list", {})).sessions or {}) do
@@ -146,10 +123,6 @@ local function call_session(method, args)
 end
 
 local function pane(label, command, cwd)
-	if command then
-		-- The theme's colors are for Rex's frame, see paint.zsh
-		command = { "sh", "-c", [[printf '\033]10;#f4f7fa\007\033]11;#1a1d23\007'; exec "$@"]], "sh", unpack(command) }
-	end
 	return rex.layout.block({ flavor = shell, label = label, options = { command = command, cwd = cwd } })
 end
 
@@ -167,7 +140,8 @@ end
 
 ---Open a tab for a checkout in its project's session: Neovim on top, the agent
 ---and a shell below. A new worktree is set up first.
-local function open_tab(ctx, root, path, label, is_new, focus)
+local function open_tab(ctx, project, path, label, is_new, focus)
+	local root = project.path
 	local command = { unpack(not is_new and has_conversation(path) and agent_continue or agent) }
 	if is_new then
 		local script = setup_script(root)
@@ -182,7 +156,8 @@ local function open_tab(ctx, root, path, label, is_new, focus)
 	)
 	label = label:sub(1, 128)
 
-	local name = session_name(root)
+	task("remember", root)
+	local name = project.name:sub(-128)
 	local session, window = find_session(name), nil
 	if session then
 		window = check(call_session("session.new_window", {
@@ -205,128 +180,94 @@ local function open_tab(ctx, root, path, label, is_new, focus)
 	return { session = name, session_id = session, window_id = window.window_id }
 end
 
+---The tabs in the session of a project.
+---@return table[] windows
+---@return string? session
+local function tabs(project)
+	local session = find_session(project.name:sub(-128))
+	return session and check(call_session("session.view", { session_id = session })).windows or {}, session
+end
+
 ---Go to the tab of a checkout, opening one if needed.
-local function open_checkout(ctx, root, path, is_git)
-	local branch = is_git and git(path, "branch", "--show-current") or ""
-	local label = branch ~= "" and branch or is_git and "detached" or basename(path)
-	local name = session_name(root)
-	local session = find_session(name)
+local function open_checkout(ctx, project, path)
+	local branch = project.is_git and git(path, "branch", "--show-current") or ""
+	local label = branch ~= "" and branch or project.is_git and "detached" or basename(path)
 	-- shortcut: finds the tab by its label, so switching branch there opens a
 	-- second one. Compare the directories of the panes if that gets annoying.
-	for _, window in ipairs(session and check(call_session("session.view", { session_id = session })).windows or {}) do
+	local windows, session = tabs(project)
+	for _, window in ipairs(windows) do
 		if window.label == label then
 			go_to(ctx, session, window.window_id)
-			return { session = name, session_id = session, window_id = window.window_id }
+			return { session = project.name, session_id = session, window_id = window.window_id }
 		end
 	end
-	return open_tab(ctx, root, path, label, false, true)
+	return open_tab(ctx, project, path, label, false, true)
 end
 
 ---Ask which checkout of a project to open, if it has worktrees.
 ---@return string? path
-local function pick_checkout(root)
-	local session = find_session(session_name(root))
+local function pick_checkout(project)
+	if not project.is_git then
+		return project.path
+	end
 	local open = {}
-	for _, window in ipairs(session and check(call_session("session.view", { session_id = session })).windows or {}) do
+	for _, window in ipairs((tabs(project))) do
 		open[window.label or ""] = true
 	end
 	local items = {}
-	for entry in (check(git(root, "worktree", "list", "--porcelain")) .. "\n\n"):gmatch("(.-)\n\n") do
-		local path = entry:match("^worktree ([^\n]+)")
-		local branch = entry:match("\nbranch refs/heads/([^\n]+)") or "detached"
-		-- Skip worktrees whose directory was deleted by hand
-		if path and exists(path) then
-			items[#items + 1] = {
-				id = path,
-				title = branch,
-				subtitle = path,
-				detail = (path == root and "project folder, " or "") .. (open[branch] and "open" or "closed"),
-				icon = "folder",
-			}
-		end
+	for path, branch in task("list", project.path):gmatch("([^\t\n]+)\t([^\n]+)") do
+		items[#items + 1] = {
+			id = path,
+			title = branch,
+			subtitle = path,
+			detail = (path == project.path and "project folder, " or "") .. (open[branch] and "open" or "closed"),
+			icon = "folder",
+		}
 	end
 	if #items < 2 then
-		return root
+		return project.path
 	end
-	return rex.ui.pick({ title = "Open in " .. basename(root), placeholder = "Filter worktrees", items = items })
+	return rex.ui.pick({
+		title = "Open in " .. basename(project.path),
+		placeholder = "Filter worktrees",
+		items = items,
+	})
 end
 
 ---Open a project, or the worktree of it that the user picks.
-local function open_folder(ctx, root, is_git)
-	local path = is_git and pick_checkout(root) or not is_git and root
-	return path and open_checkout(ctx, root, path, is_git) or nil
+local function open_folder(ctx, project)
+	local path = pick_checkout(project)
+	return path and open_checkout(ctx, project, path) or nil
 end
 
----Ask for a project: a folder in projects_dir, a repository deeper in it, or any
----path that is typed. The one in the focused pane comes first.
+---Ask for a project: a folder in projects_dir, a repository deeper in it, one
+---that was opened before, or any path that is typed. The one in the focused pane
+---comes first.
 local function pick_project(ctx, title)
 	local items, seen = {}, {}
 	local function add(path, detail)
-		if path and not seen[path] then
+		if not seen[path] then
 			seen[path] = true
 			items[#items + 1] = { id = path, title = basename(path), subtitle = path, detail = detail, icon = "folder" }
 		end
 	end
 	local dir = pane_dir(ctx.block_id)
 	if dir and dir ~= os.getenv("HOME") then
-		add(project_folder(dir), "current")
+		add(project_of(dir).path, "current")
 	end
-	local paths = {}
-	local folders = check(rex.exec({
-		"find",
-		projects_dir,
-		"-mindepth",
-		"1",
-		"-maxdepth",
-		"1",
-		"-type",
-		"d",
-		"!",
-		"-name",
-		".*",
-		"!",
-		"-name",
-		"*-worktrees",
-	}))
-	for path in folders.stdout:gmatch("[^\n]+") do
-		paths[#paths + 1] = path
-	end
-	-- A .git directory marks a repository. In a worktree it is a file.
-	local found = check(rex.exec({
-		"find",
-		projects_dir,
-		"-maxdepth",
-		"3",
-		"-name",
-		".git",
-		"-type",
-		"d",
-		"-prune",
-	}))
-	for path in found.stdout:gmatch("([^\n]+)/%.git") do
-		paths[#paths + 1] = path
-	end
-	table.sort(paths)
-	for _, path in ipairs(paths) do
+	for path in task("projects"):gmatch("[^\n]+") do
 		add(path)
 	end
 	local picked = rex.ui.pick({
 		title = title or "New worktree in",
-		placeholder = "Filter, or type the path of a folder",
+		placeholder = "Filter, or type the path of any folder",
 		items = items,
 		allow_other = true,
 	})
-	if type(picked) ~= "table" then
-		return picked
+	if type(picked) == "table" then
+		return (picked.text:gsub("^%s+", ""):gsub("%s+$", ""))
 	end
-	local typed = picked.text:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^~", os.getenv("HOME"))
-	local path = typed:sub(1, 1) == "/" and typed or projects_dir .. "/" .. typed
-	-- Resolve "..", symlinks and a trailing slash
-	local real = check(rex.exec({ "sh", "-c", 'cd -- "$1" && pwd -P', "sh", path }))
-	if not real.ok then
-		error("No folder at " .. path, 0)
-	end
-	return (real.stdout:gsub("\n$", ""))
+	return picked
 end
 
 rex.action({
@@ -341,38 +282,27 @@ rex.action({
 		if not project then
 			return
 		end
-		local root, is_git = project_folder(project)
-		if not is_git then
+		project = project_of(project)
+		if not project.is_git then
 			-- Nothing to make a worktree of
-			return open_folder(ctx, root, false)
+			return open_folder(ctx, project)
 		end
-		local title = args.name
+		local name = args.name
 			or rex.ui.input({
-				title = "New worktree of " .. basename(root),
+				title = "New worktree of " .. basename(project.path),
 				placeholder = "Name of the branch, such as fix login",
 				confirm = "Create",
 			})
-		if not title or not title:find("%S") then
+		if not name or not name:find("%S") then
 			return
 		end
-
-		local name = slug(title)
-		local branch, path, n = name, nil, 1
-		while true do
-			path = root .. "-worktrees/" .. branch
-			if not git(root, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch) and not exists(path) then
-				break
-			end
-			n = n + 1
-			branch = name .. "-" .. n
-		end
-		check(git(root, "worktree", "add", "-b", branch, path))
+		local path, branch = task("new", project.path, name):match("^(.-)\t(.*)$")
 		-- From Rex, go to the new tab. Neovim asks for it in the background.
 		local focus = args.focus
 		if focus == nil then
 			focus = in_app(ctx)
 		end
-		local tab = open_tab(ctx, root, path, branch, true, focus)
+		local tab = open_tab(ctx, project, path, branch, true, focus)
 		return { branch = branch, path = path, window_id = tab.window_id, session = tab.session }
 	end,
 })
@@ -384,9 +314,8 @@ rex.action({
 	category = "Tasks",
 	args = { path = "string" },
 	run = function(ctx, args)
-		local root = check(project_root(args.path))
 		local branch = git(args.path, "branch", "--show-current")
-		return open_tab(ctx, root, args.path, branch ~= "" and branch or "detached", false, true)
+		return open_tab(ctx, project_of(args.path), args.path, branch ~= "" and branch or "detached", false, true)
 	end,
 })
 
@@ -399,7 +328,7 @@ rex.action({
 	run = function(ctx, args)
 		local project = args.project or pick_project(ctx, "Open")
 		if project then
-			return open_folder(ctx, project_folder(project))
+			return open_folder(ctx, project_of(project))
 		end
 	end,
 })
@@ -415,14 +344,13 @@ rex.action({
 		if not project then
 			return
 		end
-		local root, is_git = project_folder(project)
-		local name = session_name(root)
-		local session = find_session(name)
+		project = project_of(project)
+		local _, session = tabs(project)
 		if session then
 			go_to(ctx, session)
-			return { session = name }
+			return { session = project.name }
 		end
-		return open_folder(ctx, root, is_git)
+		return open_folder(ctx, project)
 	end,
 })
 
@@ -437,7 +365,7 @@ rex.action({
 		if not project then
 			return
 		end
-		local script = setup_script(check(project_root(project)))
+		local script = setup_script(project_of(project).path)
 		if not exists(script) then
 			check(rex.exec({ "mkdir", "-p", (script:match("^(.*)/")) }))
 			local file = assert(io.open(script, "w"))
@@ -578,119 +506,90 @@ rex.action({
 	end,
 })
 
--- Counts the files with unsaved changes in every Neovim that is in $1
-local count_unsaved = [[
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-for socket in "$(getconf DARWIN_USER_TEMP_DIR)nvim.$(id -un)"/*/nvim.*.0; do
-  [ -S "$socket" ] || continue
-  pid=${socket%.0}; pid=${pid##*.}
-  cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
-  case $cwd/ in "$1"/*)
-    nvim --server "$socket" --remote-expr "len(getbufinfo({'bufmodified': 1}))" </dev/null || exit 1
-    echo ;;
-  esac
-done]]
-
----Forget what Neovim remembers about a worktree: open files and viewed marks.
-local forget = [[
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" WORKTREE="$1" nvim --headless \
-  -c "lua require('session').forget(vim.env.WORKTREE); require('pr').forget(vim.env.WORKTREE)" -c 'qa!' </dev/null]]
-
 rex.action({
 	name = "finish_task",
 	title = "Task: Finish…",
-	description = "Remove this worktree and close its tab, once everything is committed",
+	description = "Close this tab, and remove its worktree once everything is committed",
 	category = "Tasks",
 	args = { how = "string?" },
 	run = function(ctx, args)
 		local dir = pane_dir(ctx.block_id)
-		local path = dir and git(dir, "rev-parse", "--show-toplevel")
-		local root = path and project_root(path)
-		if not root or path == root then
-			error("This tab isn't in a worktree, so there is nothing to remove", 0)
+		if not dir then
+			error("The focused pane has no running program", 0)
+		end
+		local info, ignored = {}, {}
+		for key, value in task("check", dir):gmatch("([^\t\n]+)\t([^\n]*)") do
+			info[key] = value
+			if key == "ignored" then
+				ignored[#ignored + 1] = value
+			end
 		end
 
-		local changes = check(git(path, "status", "--porcelain"))
-		if changes ~= "" then
-			local _, count = changes:gsub("[^\n]+", "")
-			error("Uncommitted files: " .. count .. ". Commit or discard them first", 0)
+		local window
+		local blocks = check(rex.session.list_blocks({})).blocks
+		for _, block in ipairs(blocks) do
+			if block.block_id == ctx.block_id then
+				window = block.window_id
+			end
 		end
-		local unsaved = check(rex.exec({ "sh", "-c", count_unsaved, "sh", path }, { timeout = 10 }))
-		if not unsaved.ok then
-			error("Neovim didn't answer, so it may have unsaved files. Save and close it first", 0)
-		elseif unsaved.stdout:find("[1-9]") then
-			error("Neovim has unsaved files. Save them first", 0)
+		local hidden, checked = {}, { [info.path] = info.state ~= "folder" }
+		for _, block in ipairs(blocks) do
+			if block.creator_name == terminal then
+				local other = pane_dir(block.block_id)
+				if not block.window_id and other == info.path and block.label == "editor" then
+					hidden[#hidden + 1] = block.block_id
+				end
+				if other and not checked[other] and (block.window_id == window or other == info.path) then
+					checked[other] = true
+					task("unsaved", other)
+				end
+			end
 		end
 
-		local branch = check(git(path, "branch", "--show-current"))
-		local unpushed = tonumber(check(git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")))
-		local merged = git(path, "merge-base", "--is-ancestor", "HEAD", check(git(root, "rev-parse", "HEAD"))) ~= nil
-		if branch == "" and not merged then
-			error("This worktree has no branch, so its commits would be lost. Create one first", 0)
-		end
-
-		local ignored = {}
-		for name in check(git(path, "status", "--porcelain", "--ignored")):gmatch("!! ([^\n]+)") do
-			ignored[#ignored + 1] = name
-		end
 		local also = "Closes this tab and its agent"
 		if #ignored > 0 then
 			also = also .. ". Deletes " .. table.concat(ignored, ", ", 1, math.min(#ignored, 4))
 			also = also .. (#ignored > 4 and (" and %d more"):format(#ignored - 4) or "")
 		end
-
 		local items = {}
 		local function add(id, title, detail)
 			items[#items + 1] = { id = id, title = title, subtitle = also, detail = detail }
 		end
-		if merged then
-			if branch ~= "" then
+		if info.state == "folder" then
+			add("close", "Close the tab", "nothing is deleted")
+		elseif info.branch == "" then
+			add("keep", "Remove the worktree")
+		else
+			if info.state == "merged" then
 				add("delete", "Remove the worktree and its branch", "already merged")
+			elseif info.unpushed and info.unpushed ~= "0" then
+				add("push", "Push the branch, then remove the worktree", info.unpushed .. " not pushed")
 			end
-		elseif unpushed > 0 and git(root, "remote") ~= "" then
-			add("push", "Push the branch, then remove the worktree", unpushed .. " not pushed")
+			add("keep", "Remove the worktree, keep the branch")
 		end
-		add("keep", branch ~= "" and "Remove the worktree, keep the branch" or "Remove the worktree")
 		local how = args.how
-			or rex.ui.pick({ title = "Finish " .. (branch ~= "" and branch or basename(path)), items = items })
-		local offered = false
-		for _, item in ipairs(items) do
-			offered = offered or item.id == how
-		end
+			or rex.ui.pick({
+				title = "Finish " .. (info.branch ~= "" and info.branch or basename(info.path)),
+				items = items,
+			})
 		if not how then
 			return
-		elseif not offered then
-			error("Can't finish this task with " .. how, 0)
+		end
+		if info.state ~= "folder" then
+			task("finish", info.path, how)
 		end
 
-		local window
-		local hidden = {}
-		for _, block in ipairs(check(rex.session.list_blocks({})).blocks) do
-			if block.block_id == ctx.block_id then
-				window = block.window_id
-			elseif not block.window_id and block.creator_name == terminal and pane_dir(block.block_id) == path then
-				hidden[#hidden + 1] = block.block_id
-			end
-		end
-
-		if how == "push" then
-			check(git(path, "push", "-u", "origin", branch))
-		end
-		check(git(root, "worktree", "remove", path))
-		if how == "delete" then
-			check(git(root, "branch", "-d", branch))
-		end
-		rex.exec({ "sh", "-c", forget, "sh", path }, { timeout = 10 })
 		for _, block in ipairs(hidden) do
 			call_session("block.close", { session_id = ctx.session_id, block_id = block })
 		end
 		-- An empty session would stay in the sidebar
+		-- No check: the work is done, and macOS can take long to end a program
 		if #check(rex.session.view({})).windows == 1 then
-			check(call_session("session.destroy", { session_id = ctx.session_id }))
+			call_session("session.destroy", { session_id = ctx.session_id })
 		else
-			check(call_session("session.close_window", { session_id = ctx.session_id, window_id = window }))
+			call_session("session.close_window", { session_id = ctx.session_id, window_id = window })
 		end
-		return { removed = path, branch = branch, how = how }
+		return { path = info.path, branch = info.branch, how = how }
 	end,
 })
 

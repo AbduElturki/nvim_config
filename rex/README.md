@@ -14,15 +14,20 @@ ln -s ~/.config/nvim/rex/init.lua ~/.config/nvim/rex/tasks.lua ~/.config/rex/
 | --- | --- |
 | `ctrl+s n` | New git worktree, with an agent that waits for you |
 | `ctrl+s o` | Open a project or one of its worktrees, or any folder |
-| `ctrl+s d` | Finish: remove the worktree and close its tab |
+| `ctrl+s d` | Finish: close the tab, and remove its worktree |
 | `ctrl+s p` | Go to a project, or open it |
 | `ctrl+s e` | Show or hide Neovim above the agent |
 | `ctrl+s v` | Review the changes in Neovim |
 
-Every project has a session named after it. Each tab in it is a checkout, with
+Every project has a session named after it, or after its path outside
+`~/Workspace`. Each tab in it is a checkout, with
 Neovim on top and the agent and a shell below.
 
-`appearance.sh` gives Rex an Umbreon look: a near-black frame (`umbreon`), a
-yellow outline, and dark panes (`paint.zsh`, sourced from `~/.zshrc`).
+`appearance.sh` gives Rex an Umbreon look that matches Neovim: dark panes
+(`umbreon`) and a yellow outline.
+
+`task` does the git side and also works by itself, see `task help`. Check it with
+`sh rex/task_test.sh`. Every key works in any folder. Without git there are no
+worktrees or reviews: `ctrl+s n` opens the folder and `ctrl+s d` closes its tab.
 
 Setup scripts in `~/.config/rex/setup/` are personal and not kept here.

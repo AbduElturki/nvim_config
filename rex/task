@@ -1,0 +1,201 @@
+#!/bin/sh
+# Git worktrees for tasks, used by tasks.lua and ../lua/worktree.lua. Works in
+# any folder; without git there is just the folder itself.
+#
+#   task new [DIR] NAME      Create a worktree and branch. Prints PATH, BRANCH
+#   task list [DIR]          The checkouts of a project, the original one first
+#   task check [DIR]         What finishing would do. Fails if work would be lost
+#   task finish [DIR] [HOW]  Remove a worktree. HOW is keep (default), push or
+#                            delete, and says what happens to its branch
+#   task root [DIR]          The project of a folder. Prints PATH, git|none, NAME
+#   task projects            Folders to choose from
+#   task remember DIR        Offer a folder outside $TASK_PROJECTS as a project
+#   task unsaved DIR         Fail if a Neovim in DIR has unsaved files
+#
+# Output is separated by tabs. Worktrees go in DIR-worktrees, next to the project.
+set -eu
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+export LC_ALL=en_US.UTF-8 LANGUAGE=C
+projects=${TASK_PROJECTS:-$HOME/Workspace}
+recent=${XDG_STATE_HOME:-$HOME/.local/state}/task/recent
+
+die() {
+	printf '%s\n' "$1" >&2
+	exit 1
+}
+
+# The real path of a folder, which may be typed with ~
+resolve() {
+	dir=$1
+	case $dir in "~" | "~/"*) dir=$HOME${dir#"~"} ;; esac
+	(cd -- "$dir" 2>/dev/null && pwd -P) || die "No folder at $dir"
+}
+
+# The original checkout of a repository. Prints nothing without git.
+original() {
+	if out=$(git -C "$1" worktree list --porcelain 2>&1); then
+		printf '%s\n' "$out" | sed -n '1s/^worktree //p'
+	else
+		# With any other error, don't let an agent loose outside a worktree
+		case $out in *"not a git repository"*) ;; *) die "$out" ;; esac
+	fi
+}
+
+root() {
+	dir=$(resolve "$1")
+	main=$(original "$dir")
+	kind=none
+	# A repository without commits can't have worktrees yet
+	if [ -n "$main" ] && git -C "$main" rev-parse -q --verify HEAD >/dev/null; then kind=git; fi
+	path=${main:-$dir}
+	base=$(cd "$projects" 2>/dev/null && pwd -P) || base=$projects
+	home=$(cd "$HOME" && pwd -P)
+	case $path in
+	"$base"/*) name=${path#"$base"/} ;;
+	"$home"/*) name="~/${path#"$home"/}" ;;
+	*) name=$path ;;
+	esac
+	printf '%s\t%s\t%s\n' "$path" "$kind" "$name"
+}
+
+need_git() {
+	info=$(root "$1")
+	main=$(printf '%s' "$info" | cut -f1)
+	[ "$(printf '%s' "$info" | cut -f2)" = git ] || die "$main has no git commits, so it can't have worktrees"
+}
+
+list() {
+	need_git "$1"
+	git -C "$main" worktree list --porcelain | awk '
+		/^worktree / { path = substr($0, 10); branch = "detached" }
+		/^branch /   { branch = substr($0, 19) }
+		/^$/         { print path "\t" branch }' |
+		while IFS='	' read -r path branch; do
+			# Skip worktrees whose directory was deleted by hand
+			if [ -d "$path" ]; then printf '%s\t%s\n' "$path" "$branch"; fi
+		done
+}
+
+new() {
+	need_git "$1"
+	# "Fix the login redirect!" becomes fix-the-login-redirect
+	name=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '\n' | sed '/^$/d' | head -5 | paste -sd- - | cut -c1-50)
+	name=${name:-task}
+	branch=$name n=1
+	while git -C "$main" show-ref --verify --quiet "refs/heads/$branch" || [ -e "$main-worktrees/$branch" ]; do
+		n=$((n + 1))
+		branch=$name-$n
+	done
+	out=$(git -C "$main" worktree add -b "$branch" "$main-worktrees/$branch" 2>&1) || die "$out"
+	printf '%s\t%s\n' "$main-worktrees/$branch" "$branch"
+}
+
+unsaved() {
+	for socket in "$(getconf DARWIN_USER_TEMP_DIR)nvim.$(id -un)"/*/nvim.*.0; do
+		[ -S "$socket" ] || continue
+		pid=${socket%.0}
+		cwd=$(lsof -a -p "${pid##*.}" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p') || true
+		case $cwd/ in "$1"/*) ;; *) continue ;; esac
+		# Neovim doesn't answer while it waits for a key
+		answer=$(mktemp)
+		nvim --server "$socket" --remote-expr "len(getbufinfo({'bufmodified': 1}))" </dev/null >"$answer" 2>/dev/null &
+		job=$! tries=0
+		while kill -0 $job 2>/dev/null && [ $tries -lt 30 ]; do
+			sleep 0.1
+			tries=$((tries + 1))
+		done
+		kill $job 2>/dev/null || true
+		count=$(cat "$answer")
+		rm -f "$answer"
+		case $count in
+		0) ;;
+		"") die "Neovim didn't answer, so it may have unsaved files. Save and close it first" ;;
+		*) die "Neovim has unsaved files. Save them first" ;;
+		esac
+	done
+}
+
+# Sets path, main, branch and state. state is "folder" if there is no worktree.
+examine() {
+	dir=$(resolve "$1")
+	main=$(original "$dir")
+	branch='' state=folder
+	path=$dir
+	[ -n "$main" ] || return 0
+	path=$(git -C "$dir" rev-parse --show-toplevel)
+	[ "$path" != "$main" ] || return 0
+
+	changes=$(git -C "$path" status --porcelain)
+	[ -z "$changes" ] || die "Uncommitted files: $(printf '%s\n' "$changes" | wc -l | tr -d ' '). Commit or discard them first"
+	unsaved "$path"
+	branch=$(git -C "$path" branch --show-current)
+	state=unmerged
+	if git -C "$path" merge-base --is-ancestor HEAD "$(git -C "$main" rev-parse HEAD)"; then state=merged; fi
+	[ -n "$branch" ] || [ $state = merged ] || die "This worktree has no branch, so its commits would be lost. Create one first"
+}
+
+check() {
+	examine "$1"
+	printf 'path\t%s\nstate\t%s\nbranch\t%s\n' "$path" "$state" "$branch"
+	[ $state != folder ] || return 0
+	if [ $state = unmerged ] && [ -n "$(git -C "$path" remote)" ]; then
+		printf 'unpushed\t%s\n' "$(git -C "$path" rev-list --count HEAD --not --remotes)"
+	fi
+	git -C "$path" status --porcelain --ignored | sed -n 's/^!! /ignored	/p'
+}
+
+finish() {
+	examine "$1"
+	case $state-$2 in
+	folder-*) die "$path isn't a worktree, so there is nothing to remove" ;;
+	*-keep | unmerged-push | merged-delete) ;;
+	*) die "Can't $2 a branch that is $state" ;;
+	esac
+	if [ "$2" = push ]; then
+		remote=$(git -C "$path" remote | grep -x origin || git -C "$path" remote | head -1)
+		out=$(git -C "$path" push -u "$remote" "$branch" 2>&1) || die "$out"
+	fi
+	out=$(git -C "$main" worktree remove "$path" 2>&1) || die "$out"
+	if [ "$2" = delete ] && [ -n "$branch" ]; then
+		out=$(git -C "$main" branch -d "$branch" 2>&1) || die "$out"
+	fi
+	# Neovim remembers open files and viewed marks by path
+	WORKTREE=$path nvim --headless -c "lua require('session').forget(vim.env.WORKTREE); require('pr').forget(vim.env.WORKTREE)" -c 'qa!' </dev/null >/dev/null 2>&1 || true
+}
+
+projects() {
+	{
+		{
+			find "$projects" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*-worktrees'
+			# A .git directory marks a repository. In a worktree it is a file.
+			find "$projects" -maxdepth 3 -name .git -type d -prune | sed 's,/\.git$,,'
+		} 2>/dev/null | sort
+		if [ -f "$recent" ]; then
+			while IFS= read -r path; do
+				if [ -d "$path" ]; then printf '%s\n' "$path"; fi
+			done <"$recent"
+		fi
+	} | awk '!seen[$0]++'
+}
+
+remember() {
+	case $(root "$1" | cut -f3) in "~/"* | /*) ;; *) return 0 ;; esac
+	mkdir -p "${recent%/*}"
+	touch "$recent"
+	list=$({ printf '%s\n' "$1"; grep -vxF -- "$1" "$recent" || true; } | head -20)
+	printf '%s\n' "$list" >"$recent"
+}
+
+command=${1:-help}
+[ $# -eq 0 ] || shift
+case $command in
+new)
+	[ $# -gt 0 ] || die "Usage: task new [DIR] NAME"
+	if [ $# -eq 1 ]; then new . "$1"; else new "$1" "$2"; fi
+	;;
+finish) finish "${1:-.}" "${2:-keep}" ;;
+list | check | root) $command "${1:-.}" ;;
+unsaved | remember) $command "$(resolve "${1:-.}")" ;;
+projects) projects ;;
+*) sed -n '2,/^set/s/^# \{0,1\}//p' "$0" ;;
+esac
