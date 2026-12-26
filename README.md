@@ -15,6 +15,7 @@ git init -b main
 git remote add origin https://github.com/AbduElturki/nvim_config.git
 git pull origin main
 echo 'source ~/.config/zsh/pokemon.zsh' >> ~/.zshrc # after oh-my-zsh
+sh ~/.config/zsh/get-sprites.sh # optional, sprites in new terminals
 rex config reload
 ```
 

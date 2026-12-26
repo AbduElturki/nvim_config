@@ -4,7 +4,7 @@
 #   (•ө•) review-it ◓ readme-chart* ❯                         Piplup fainted (1)
 #
 # The star means uncommitted changes. "pokemon" picks another partner, and
-# "pokemon rowlet" a certain one.
+# "pokemon rowlet" a certain one. Shows its sprite if get-sprites.sh was run.
 
 [[ $COLORTERM == (truecolor|24bit) ]] || zmodload zsh/nearcolor
 zmodload zsh/datetime
@@ -20,7 +20,7 @@ typeset -gA _pokedex=(
 )
 
 pokemon() {
-	local name=${1:l}
+	local name=${1:l} asked=$_partner
 	if [[ -z $name ]]; then
 		local others=(${(k)_pokedex:#$_partner})
 		name=$others[RANDOM%$#others+1]
@@ -32,7 +32,13 @@ pokemon() {
 	typeset -g _partner=$name _color=$entry[1] _face=$entry[2]
 	# A bare ) would end the condition in the prompt
 	typeset -g _fainted=${entry[3]//)/%)}
-	[[ ! -t 1 ]] || print -P "%F{$_color}Go, ${(C)name}!%f"
+	[[ -t 1 ]] || return 0
+	local sprite=~/.local/share/pokemon/${name/raichu/raichu-alola}.txt
+	# A new terminal only has room for it if it is tall, but asking always shows it
+	if [[ -r $sprite ]] && [[ -n $asked || $LINES -ge 30 ]]; then
+		print -r -- "$(<$sprite)"
+	fi
+	print -P "%F{$_color}Go, ${(C)name}!%f"
 }
 
 ZSH_THEME_GIT_PROMPT_PREFIX='%F{#8994a3}◓ %F{#cdd4dd}'
