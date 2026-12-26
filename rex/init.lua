@@ -10,5 +10,5 @@ rex.bind("ctrl+s>j", "pane.focus", { direction = "down" })
 rex.bind("ctrl+s>k", "pane.focus", { direction = "up" })
 rex.bind("ctrl+s>l", "pane.focus", { direction = "right" })
 
--- Agent tasks: ctrl+s n (new worktree), ctrl+s o (open folder), ctrl+s e (Neovim), ctrl+s v (review)
+-- Agent tasks: ctrl+s n (new worktree), ctrl+s o (open folder), ctrl+s d (finish), ctrl+s e (Neovim), ctrl+s v (review)
 require("tasks")

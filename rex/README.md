@@ -13,7 +13,8 @@ ln -s ~/.config/nvim/rex/init.lua ~/.config/nvim/rex/tasks.lua ~/.config/rex/
 | Key | Action |
 | --- | --- |
 | `ctrl+s n` | New git worktree, with an agent that waits for you |
-| `ctrl+s o` | Open a project on its main checkout, or any folder |
+| `ctrl+s o` | Open a project or one of its worktrees, or any folder |
+| `ctrl+s d` | Finish: remove the worktree and close its tab |
 | `ctrl+s p` | Go to a project, or open it |
 | `ctrl+s e` | Show or hide Neovim above the agent |
 | `ctrl+s v` | Review the changes in Neovim |

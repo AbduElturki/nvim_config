@@ -25,7 +25,7 @@ local function check(result, err)
 end
 
 local function git(dir, ...)
-	local r = check(rex.exec({ "git", "-C", dir, ... }, { timeout = 30 }))
+	local r = check(rex.exec({ "git", "-C", dir, ... }, { timeout = 300 }))
 	if not r.ok then
 		return nil, (r.stderr:gsub("%s+$", ""))
 	end
@@ -205,11 +205,10 @@ local function open_tab(ctx, root, path, label, is_new, focus)
 	return { session = name, session_id = session, window_id = window.window_id }
 end
 
----Go to the tab of a project's own folder, on whatever branch it has, opening one
----if needed.
-local function open_folder(ctx, root, is_git)
-	local branch = is_git and git(root, "branch", "--show-current") or ""
-	local label = branch ~= "" and branch or is_git and "detached" or basename(root)
+---Go to the tab of a checkout, opening one if needed.
+local function open_checkout(ctx, root, path, is_git)
+	local branch = is_git and git(path, "branch", "--show-current") or ""
+	local label = branch ~= "" and branch or is_git and "detached" or basename(path)
 	local name = session_name(root)
 	local session = find_session(name)
 	-- shortcut: finds the tab by its label, so switching branch there opens a
@@ -220,7 +219,42 @@ local function open_folder(ctx, root, is_git)
 			return { session = name, session_id = session, window_id = window.window_id }
 		end
 	end
-	return open_tab(ctx, root, root, label, false, true)
+	return open_tab(ctx, root, path, label, false, true)
+end
+
+---Ask which checkout of a project to open, if it has worktrees.
+---@return string? path
+local function pick_checkout(root)
+	local session = find_session(session_name(root))
+	local open = {}
+	for _, window in ipairs(session and check(call_session("session.view", { session_id = session })).windows or {}) do
+		open[window.label or ""] = true
+	end
+	local items = {}
+	for entry in (check(git(root, "worktree", "list", "--porcelain")) .. "\n\n"):gmatch("(.-)\n\n") do
+		local path = entry:match("^worktree ([^\n]+)")
+		local branch = entry:match("\nbranch refs/heads/([^\n]+)") or "detached"
+		-- Skip worktrees whose directory was deleted by hand
+		if path and exists(path) then
+			items[#items + 1] = {
+				id = path,
+				title = branch,
+				subtitle = path,
+				detail = (path == root and "project folder, " or "") .. (open[branch] and "open" or "closed"),
+				icon = "folder",
+			}
+		end
+	end
+	if #items < 2 then
+		return root
+	end
+	return rex.ui.pick({ title = "Open in " .. basename(root), placeholder = "Filter worktrees", items = items })
+end
+
+---Open a project, or the worktree of it that the user picks.
+local function open_folder(ctx, root, is_git)
+	local path = is_git and pick_checkout(root) or not is_git and root
+	return path and open_checkout(ctx, root, path, is_git) or nil
 end
 
 ---Ask for a project: a folder in projects_dir, a repository deeper in it, or any
@@ -359,7 +393,7 @@ rex.action({
 rex.action({
 	name = "open_folder",
 	title = "Task: Open Folder…",
-	description = "Open a project's own folder, without a new worktree",
+	description = "Open a project's own folder, or one of its worktrees",
 	category = "Tasks",
 	args = { project = "string?" },
 	run = function(ctx, args)
@@ -544,8 +578,125 @@ rex.action({
 	end,
 })
 
+-- Counts the files with unsaved changes in every Neovim that is in $1
+local count_unsaved = [[
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+for socket in "$(getconf DARWIN_USER_TEMP_DIR)nvim.$(id -un)"/*/nvim.*.0; do
+  [ -S "$socket" ] || continue
+  pid=${socket%.0}; pid=${pid##*.}
+  cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+  case $cwd/ in "$1"/*)
+    nvim --server "$socket" --remote-expr "len(getbufinfo({'bufmodified': 1}))" </dev/null || exit 1
+    echo ;;
+  esac
+done]]
+
+---Forget what Neovim remembers about a worktree: open files and viewed marks.
+local forget = [[
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" WORKTREE="$1" nvim --headless \
+  -c "lua require('session').forget(vim.env.WORKTREE); require('pr').forget(vim.env.WORKTREE)" -c 'qa!' </dev/null]]
+
+rex.action({
+	name = "finish_task",
+	title = "Task: Finish…",
+	description = "Remove this worktree and close its tab, once everything is committed",
+	category = "Tasks",
+	args = { how = "string?" },
+	run = function(ctx, args)
+		local dir = pane_dir(ctx.block_id)
+		local path = dir and git(dir, "rev-parse", "--show-toplevel")
+		local root = path and project_root(path)
+		if not root or path == root then
+			error("This tab isn't in a worktree, so there is nothing to remove", 0)
+		end
+
+		local changes = check(git(path, "status", "--porcelain"))
+		if changes ~= "" then
+			local _, count = changes:gsub("[^\n]+", "")
+			error("Uncommitted files: " .. count .. ". Commit or discard them first", 0)
+		end
+		local unsaved = check(rex.exec({ "sh", "-c", count_unsaved, "sh", path }, { timeout = 10 }))
+		if not unsaved.ok then
+			error("Neovim didn't answer, so it may have unsaved files. Save and close it first", 0)
+		elseif unsaved.stdout:find("[1-9]") then
+			error("Neovim has unsaved files. Save them first", 0)
+		end
+
+		local branch = check(git(path, "branch", "--show-current"))
+		local unpushed = tonumber(check(git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")))
+		local merged = git(path, "merge-base", "--is-ancestor", "HEAD", check(git(root, "rev-parse", "HEAD"))) ~= nil
+		if branch == "" and not merged then
+			error("This worktree has no branch, so its commits would be lost. Create one first", 0)
+		end
+
+		local ignored = {}
+		for name in check(git(path, "status", "--porcelain", "--ignored")):gmatch("!! ([^\n]+)") do
+			ignored[#ignored + 1] = name
+		end
+		local also = "Closes this tab and its agent"
+		if #ignored > 0 then
+			also = also .. ". Deletes " .. table.concat(ignored, ", ", 1, math.min(#ignored, 4))
+			also = also .. (#ignored > 4 and (" and %d more"):format(#ignored - 4) or "")
+		end
+
+		local items = {}
+		local function add(id, title, detail)
+			items[#items + 1] = { id = id, title = title, subtitle = also, detail = detail }
+		end
+		if merged then
+			if branch ~= "" then
+				add("delete", "Remove the worktree and its branch", "already merged")
+			end
+		elseif unpushed > 0 and git(root, "remote") ~= "" then
+			add("push", "Push the branch, then remove the worktree", unpushed .. " not pushed")
+		end
+		add("keep", branch ~= "" and "Remove the worktree, keep the branch" or "Remove the worktree")
+		local how = args.how
+			or rex.ui.pick({ title = "Finish " .. (branch ~= "" and branch or basename(path)), items = items })
+		local offered = false
+		for _, item in ipairs(items) do
+			offered = offered or item.id == how
+		end
+		if not how then
+			return
+		elseif not offered then
+			error("Can't finish this task with " .. how, 0)
+		end
+
+		local window
+		local hidden = {}
+		for _, block in ipairs(check(rex.session.list_blocks({})).blocks) do
+			if block.block_id == ctx.block_id then
+				window = block.window_id
+			elseif not block.window_id and block.creator_name == terminal and pane_dir(block.block_id) == path then
+				hidden[#hidden + 1] = block.block_id
+			end
+		end
+
+		if how == "push" then
+			check(git(path, "push", "-u", "origin", branch))
+		end
+		check(git(root, "worktree", "remove", path))
+		if how == "delete" then
+			check(git(root, "branch", "-d", branch))
+		end
+		rex.exec({ "sh", "-c", forget, "sh", path }, { timeout = 10 })
+		for _, block in ipairs(hidden) do
+			call_session("block.close", { session_id = ctx.session_id, block_id = block })
+		end
+		-- An empty session would stay in the sidebar
+		if #check(rex.session.view({})).windows == 1 then
+			check(call_session("session.destroy", { session_id = ctx.session_id }))
+		else
+			check(call_session("session.close_window", { session_id = ctx.session_id, window_id = window }))
+		end
+		return { removed = path, branch = branch, how = how }
+	end,
+})
+
 rex.bind("ctrl+s>n", "new_task")
 rex.bind("ctrl+s>o", "open_folder")
 rex.bind("ctrl+s>p", "open_project")
+rex.bind("ctrl+s>d", "finish_task")
 rex.bind("ctrl+s>e", "toggle_editor")
 rex.bind("ctrl+s>v", "review_task")
